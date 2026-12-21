@@ -524,13 +524,11 @@ func assignFaults(st *state.State) {
 
 type attemptInfo struct {
 	key      string
-	skill    string
 	attempt  int
 	profile  string
 	origin   string
 	fault    string
 	revision int
-	mutating bool
 	provider string
 	model    string
 }
@@ -810,13 +808,11 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 		}
 		info := attemptInfo{
 			key:      task.Spec.Key,
-			skill:    task.Spec.Skill,
 			attempt:  task.Attempts,
 			profile:  profile,
 			origin:   origin,
 			fault:    faultName,
 			revision: s.st.PlanRevision,
-			mutating: task.Spec.Mutating,
 		}
 		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
 		if faultName != "" {

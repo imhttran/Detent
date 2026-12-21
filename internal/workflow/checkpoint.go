@@ -29,11 +29,8 @@ func (s *session) handleOpenQuestions(ctx context.Context, task *state.TaskState
 		return s.save()
 	}
 	if task.ClarificationRounds >= 2 {
-		task.Unrecoverable = true
-		task.Status = state.TaskFailed
-		task.LastError = "clarification limit reached"
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "clarification_limit", info.origin, map[string]any{"questions": result.OpenQuestions})
-		return s.failWorkflow("clarification limit reached for task " + task.Spec.Key)
+		return s.failUnrecoverable(task, info, "clarification limit reached", "clarification_limit",
+			map[string]any{"questions": result.OpenQuestions}, "clarification limit reached for task "+task.Spec.Key)
 	}
 	task.ClarificationRounds++
 	task.Status = state.TaskPending
@@ -149,10 +146,7 @@ func (s *session) resolveStalePendingApproval(p *state.Pending) error {
 		task.Status = state.TaskPending
 		task.Feedback = append(task.Feedback, "pending approval subject became stale; task must rerun")
 	}
-	if err := s.save(); err != nil {
-		return err
-	}
-	return nil
+	return s.save()
 }
 
 func (s *session) cleanWorkspaceForStale(reason string) error {
@@ -284,8 +278,7 @@ func (s *session) completePendingApproval(ctx context.Context, p *state.Pending)
 		return err
 	}
 	if decision == state.DecisionApproved {
-		info := attemptInfo{key: task.Spec.Key, skill: task.Spec.Skill, attempt: task.Attempts, origin: task.Origin, revision: s.st.PlanRevision, mutating: task.Spec.Mutating, profile: provider.ProfilePrimary}
-		return s.finalizeApproved(ctx, task, info, p)
+		return s.finalizeApproved(ctx, task, s.approvalInfo(task), p)
 	}
 	// Rejected.
 	if p.ApprovalKind == state.ApprovalPlan {
@@ -296,12 +289,16 @@ func (s *session) completePendingApproval(ctx context.Context, p *state.Pending)
 			return err
 		}
 	}
-	info := attemptInfo{key: task.Spec.Key, skill: task.Spec.Skill, attempt: task.Attempts, origin: task.Origin, revision: s.st.PlanRevision, mutating: task.Spec.Mutating, profile: provider.ProfilePrimary}
 	msg := feedback
 	if msg == "" {
 		msg = "human rejected approval"
 	}
-	return s.handleFailure(ctx, task, info, "approval_rejected", msg, task.Origin)
+	return s.handleFailure(ctx, task, s.approvalInfo(task), "approval_rejected", msg, task.Origin)
+}
+
+// approvalInfo describes a task whose approval is decided outside an attempt.
+func (s *session) approvalInfo(task *state.TaskState) attemptInfo {
+	return attemptInfo{key: task.Spec.Key, attempt: task.Attempts, origin: task.Origin, revision: s.st.PlanRevision, profile: provider.ProfilePrimary}
 }
 
 func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, info attemptInfo, p *state.Pending) error {
@@ -361,19 +358,13 @@ func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, i
 			if err != nil {
 				return err
 			}
-			if err := s.finishTask(ctx, task, info, task.ResultStatus, nil, map[string]any{
+			return s.finishTask(ctx, task, info, task.ResultStatus, nil, map[string]any{
 				"diff_hash": p.SubjectHash, "commit": commit, "provider": task.Provider, "model": task.Model,
-			}); err != nil {
-				return err
-			}
-			return nil
+			})
 		}
-		if err := s.finishTask(ctx, task, info, task.ResultStatus, nil, map[string]any{
+		return s.finishTask(ctx, task, info, task.ResultStatus, nil, map[string]any{
 			"provider": task.Provider, "model": task.Model,
-		}); err != nil {
-			return err
-		}
-		return nil
+		})
 	default:
 		return fmt.Errorf("workflow: unknown approval kind %q", p.ApprovalKind)
 	}
@@ -443,10 +434,7 @@ func (s *session) completePendingClarification(ctx context.Context, p *state.Pen
 			}
 		}
 	}
-	if err := s.save(); err != nil {
-		return err
-	}
-	return nil
+	return s.save()
 }
 
 func (s *session) recoverOnResume() error {
@@ -454,11 +442,7 @@ func (s *session) recoverOnResume() error {
 		if s.st.Pending.Kind == "approval" {
 			if s.pendingApprovalValid(s.st.Pending) {
 				// Keep the pending approval (and a mutating staged diff) for prompting.
-				if s.st.Pending.ApprovalKind == state.ApprovalTask {
-					if t := s.st.Task(s.st.Pending.Task); t != nil {
-						t.Status = state.TaskRunning
-					}
-				} else if t := s.st.Task(s.st.Pending.Task); t != nil {
+				if t := s.st.Task(s.st.Pending.Task); t != nil {
 					t.Status = state.TaskRunning
 				}
 				return s.save()

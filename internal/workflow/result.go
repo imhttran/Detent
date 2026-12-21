@@ -22,13 +22,19 @@ func (s *session) infrastructureFailure(task *state.TaskState, info attemptInfo,
 	if err := s.rollbackWorkspace(task, info.attempt, info.origin, "infrastructure_"+stage); err != nil {
 		return err
 	}
+	return s.failUnrecoverable(task, info, "infrastructure failure ("+stage+"): "+feedback, "infrastructure",
+		map[string]any{"stage": stage, "reason": feedback},
+		"infrastructure failure in task "+task.Spec.Key+" ("+stage+"): "+feedback)
+}
+
+// failUnrecoverable fails a task beyond resume and the workflow with it. Callers
+// roll back and emit any policy event first, so each site keeps its own order.
+func (s *session) failUnrecoverable(task *state.TaskState, info attemptInfo, lastError, outcome string, detail map[string]any, reason string) error {
 	task.Unrecoverable = true
 	task.Status = state.TaskFailed
-	task.LastError = "infrastructure failure (" + stage + "): " + feedback
-	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "infrastructure", info.origin, map[string]any{
-		"stage": stage, "reason": feedback,
-	})
-	return s.failWorkflow("infrastructure failure in task " + task.Spec.Key + " (" + stage + "): " + feedback)
+	task.LastError = lastError
+	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, outcome, info.origin, detail)
+	return s.failWorkflow(reason)
 }
 
 func resultSubjectHash(res skill.Result) string {
@@ -118,13 +124,9 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 		task.Model = info.model
 	}
 	if res.fatalErr != nil {
-		task.Unrecoverable = true
-		task.Status = state.TaskFailed
-		task.LastError = res.fatalErr.Error()
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "fatal", info.origin, map[string]any{
+		return s.failUnrecoverable(task, info, res.fatalErr.Error(), "fatal", map[string]any{
 			"error": res.fatalErr.Error(), "provider": info.provider, "model": info.model,
-		})
-		return s.failWorkflow("task " + task.Spec.Key + ": " + res.fatalErr.Error())
+		}, "task "+task.Spec.Key+": "+res.fatalErr.Error())
 	}
 	if res.releaseVerify != nil {
 		if res.releaseVerify.Canceled {
@@ -299,11 +301,9 @@ func (s *session) ensureReadOnlyIntegrity(task *state.TaskState, info attemptInf
 	if err := s.rollbackWorkspace(task, info.attempt, info.origin, "read_only_integrity"); err != nil {
 		return err
 	}
-	task.Unrecoverable = true
-	task.Status = state.TaskFailed
-	task.LastError = "read-only integrity violation"
-	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy_violation", info.origin, map[string]any{"reason": "read-only task changed files"})
-	return s.failWorkflow("policy violation: read-only task " + task.Spec.Key + " changed files")
+	return s.failUnrecoverable(task, info, "read-only integrity violation", "policy_violation",
+		map[string]any{"reason": "read-only task changed files"},
+		"policy violation: read-only task "+task.Spec.Key+" changed files")
 }
 
 func (s *session) injectVerifyFailure(ctx context.Context, task *state.TaskState, info attemptInfo) error {
@@ -474,11 +474,9 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 			"violations": []workspace.PolicyViolation{{Kind: "source_repository_changed", Detail: "source repository changed during task execution"}},
 		})
 		_ = s.rollbackWorkspace(task, info.attempt, info.origin, "source_repository_changed")
-		task.Unrecoverable = true
-		task.Status = state.TaskFailed
-		task.LastError = "source repository changed"
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy_violation", info.origin, map[string]any{"reason": "source repository changed"})
-		return s.failWorkflow("policy violation: source repository changed during task " + task.Spec.Key)
+		return s.failUnrecoverable(task, info, "source repository changed", "policy_violation",
+			map[string]any{"reason": "source repository changed"},
+			"policy violation: source repository changed during task "+task.Spec.Key)
 	}
 	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
 		return err
@@ -505,11 +503,9 @@ func (s *session) policyViolation(ctx context.Context, task *state.TaskState, in
 	if err := s.rollbackWorkspace(task, info.attempt, info.origin, "policy_violation"); err != nil {
 		return err
 	}
-	task.Unrecoverable = true
-	task.Status = state.TaskFailed
-	task.LastError = "policy violation"
-	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy_violation", info.origin, map[string]any{"violations": violations})
-	return s.failWorkflow("policy violation in task " + task.Spec.Key + ": " + describeViolations(violations))
+	return s.failUnrecoverable(task, info, "policy violation", "policy_violation",
+		map[string]any{"violations": violations},
+		"policy violation in task "+task.Spec.Key+": "+describeViolations(violations))
 }
 
 func describeViolations(v []workspace.PolicyViolation) string {
