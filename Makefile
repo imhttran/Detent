@@ -85,6 +85,8 @@ verify-skills: ## Validate canonical skills, Claude symlinks, and CLAUDE.md
 
 test-scripts: ## Run tests for repository setup scripts
 	sh scripts/install-skills.test.sh
+	sh scripts/pre-push.test.sh
+	sh scripts/ci-workflows.test.sh
 
 setup: ## Configure repository-local hooks and Claude skills
 	$(MAKE) install-hooks

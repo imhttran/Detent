@@ -1,0 +1,52 @@
+name: macOS verification
+
+# macOS runners are slow to allocate, so routine pull requests do not use them.
+# Run on demand against any ref (Actions tab, or `gh workflow run macos.yml
+# --ref <branch>`) and automatically for release tags. The routine macOS gate is
+# `make verify-macos` in the pre-push hook; see docs/GIT-WORKFLOW.md.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify-macos:
+    name: Verify Go module (macos-latest)
+    runs-on: macos-latest
+    # Includes GitHub-hosted runner allocation wait; keep room for queued
+    # macOS jobs while still bounding a hung verification.
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # macOS is the only platform with the verification sandbox and Darwin
+      # TTY/process/filesystem behavior; the full gate runs on Ubuntu.
+      - name: Run macOS-specific verification
+        shell: bash
+        run: |
+          mkdir -p build
+          set -o pipefail
+          echo "Verified revision: $(git rev-parse HEAD)" | tee build/macos-verify.log
+          make verify-macos 2>&1 | tee -a build/macos-verify.log
+
+      - name: Publish macOS verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-verify-report
+          path: build/macos-verify.log
+          if-no-files-found: ignore

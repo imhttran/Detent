@@ -2,8 +2,12 @@
 # Repository-managed pre-push hook (enable with `make install-hooks`).
 #
 # Language-specific verification lives in the Makefile so this hook stays
-# language-independent; `exec` propagates `make verify`'s exit status.
+# language-independent. On macOS the macOS-only checks (sandbox-exec, Darwin
+# process/TTY behavior) run as well: CI does not run them on every pull request.
 set -eu
 
 cd "$(git rev-parse --show-toplevel)"
-exec make verify
+make verify
+if [ "$(uname -s)" = Darwin ]; then
+  exec make verify-macos
+fi

@@ -17,6 +17,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
 | D13 | Workspace hardening against target and agent content                                    | Accepted (implemented)                                       |
+| D14 | macOS verification runs locally; macOS CI is on demand and for releases                 | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -99,3 +100,9 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Decision:** Do not copy the target's `.claude/settings*.json` into the workspace; fail on provider-written `.gitignore` changes and on nested Git repositories; commit only the policy-checked index; remove and fail on Claude settings found before any provider launch. A command whose descendants keep its output open is a failure.
 - **Rationale:** Orchestrating external repositories makes their settings and agent-written Git metadata a trust boundary.
 - **Consequences:** Tasks cannot add `.gitignore` or `.gitattributes` files. Targets whose verification creates a Git repository inside the workspace are refused.
+
+## D14: Local macOS verification
+
+- **Decision:** Ubuntu CI is mandatory for every pull request. macOS verification (`make verify-macos`) runs in the pre-push hook on Macs and must be recorded against the final pull request head before merge; macOS CI runs only on demand (`workflow_dispatch`) and for release tags.
+- **Rationale:** GitHub-hosted macOS runners have long and unpredictable allocation delays, and the macOS-only checks run in under a minute on a developer Mac. No test, gate, or sandbox restriction is removed.
+- **Consequences:** The macOS gate is an author attestation, not a server-enforced check, so it depends on reviewers comparing the recorded SHA with the pull request head. Ruleset changes are an operator action (see `docs/GIT-WORKFLOW.md`).
