@@ -102,6 +102,17 @@ func (p Policy) ProtectedPaths() []string {
 	return append([]string{}, out...)
 }
 
+// asciiFolds lists the non-ASCII characters whose full case folding is pure
+// ASCII. APFS applies it, so "Make\ufb01le" opens Makefile.
+var asciiFolds = strings.NewReplacer(
+	"\u00df", "ss", "\u1e9e", "ss", "\u017f", "s", "\u212a", "k",
+	"\ufb00", "ff", "\ufb01", "fi", "\ufb02", "fl", "\ufb03", "ffi", "\ufb04", "ffl", "\ufb05", "st", "\ufb06", "st",
+)
+
+// ponytail: no Unicode normalization; non-ASCII configured entries match only in
+// the composition they were written in (x/text would close that).
+func foldPath(p string) string { return strings.ToLower(asciiFolds.Replace(p)) }
+
 // IsProtectedPath matches each protected entry and everything below it,
 // ignoring case (macOS filesystems are case-insensitive). Git control files are
 // protected at any depth.
@@ -109,16 +120,15 @@ func (p Policy) IsProtectedPath(entry string) bool {
 	segments := strings.Split(path.Clean(strings.TrimPrefix(entry, "./")), "/")
 	for _, segment := range segments {
 		for _, control := range []string{".git", ".gitignore", ".gitattributes"} {
-			// EqualFold, not ToLower: APFS also folds e.g. U+017F to "s".
-			if strings.EqualFold(segment, control) {
+			if foldPath(segment) == control {
 				return true
 			}
 		}
 	}
 	for _, raw := range p.effectiveProtected() {
-		base := path.Clean(raw)
+		base := foldPath(path.Clean(raw))
 		n := strings.Count(base, "/") + 1
-		if len(segments) >= n && strings.EqualFold(strings.Join(segments[:n], "/"), base) {
+		if len(segments) >= n && foldPath(strings.Join(segments[:n], "/")) == base {
 			return true
 		}
 	}

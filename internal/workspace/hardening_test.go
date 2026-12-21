@@ -109,7 +109,7 @@ func TestNestedRepositoryNeverReachesGit(t *testing.T) {
 
 func TestProtectedPathsCoverDescendantsCaseAndGitControlFiles(t *testing.T) {
 	p := NewPolicy([]string{"vendor"}, nil)
-	for _, path := range []string{"vendor/x", "Vendor/x", "claude.md", "Scripts/a.sh", "n/.gitignore", "n/.gitattributes", "n/.git/config", "n/.gitattribute\u017f", "\u017fcripts/a.sh"} {
+	for _, path := range []string{"vendor/x", "Vendor/x", "claude.md", "Scripts/a.sh", "n/.gitignore", "n/.gitattributes", "n/.git/config", "n/.gitattribute\u017f", "\u017fcripts/a.sh", "Make\ufb01le", "con\ufb01g/x"} {
 		if !p.IsProtectedPath(path) {
 			t.Errorf("%s not protected", path)
 		}
