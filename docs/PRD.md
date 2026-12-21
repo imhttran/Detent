@@ -92,8 +92,8 @@ The target repository is the current working directory; runtime state lives in i
 - Canonical lifecycle skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`.
 - Operator skills are manually invoked skills under `.agents/skills/` (currently the read-only `skill-review` utility and the `project-pickup` workflow) and set `disable-model-invocation: true` so agent harnesses do not select them automatically. Detent's planner, result validator, JSON schema, and automatic scheduling accept only the eight lifecycle skills; operator skills are never dispatched automatically. `project-pickup` selects, claims, implements, verifies, and opens a pull request for one eligible GitHub Project issue without adding engine or scheduler behavior.
 - Makefile provides build, run, format, lint, test, race, coverage, verify, clean, install-hooks, install-skills, verify-skills, test-scripts, setup, preflight, and smoke targets.
-- Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`.
-- CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge.
+- Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`, with narrow fail-closed fast paths for deletion-only branch pushes and changes limited to `.githooks/pre-push` or `scripts/pre-push.test.sh` (shell syntax checks and `make test-scripts`).
+- CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge outside the pre-push allowlist.
 
 ## 3. Architecture
 
