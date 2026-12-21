@@ -388,7 +388,7 @@ make clean           # remove build outputs; preserve var/
 git diff --check
 ```
 
-- Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify`.
+- Pre-commit checks only the staged index (whitespace errors, conflict markers, `gofmt` formatting of staged Go files, syntax of staged shell scripts) without modifying or restaging files; pre-push runs `make verify`. See [Git Workflow](docs/GIT-WORKFLOW.md#git-hooks).
 - GitHub Actions verifies the standalone Go module on Ubuntu and macOS without provider credentials; the macOS-only end-to-end sandbox test skips on Ubuntu.
 - Never claim real-provider execution unless it was actually performed; label mock and controlled-fault runs as such.
 

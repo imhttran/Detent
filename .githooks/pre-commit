@@ -1,9 +1,8 @@
 #!/bin/sh
 # Repository-managed pre-commit hook (enable with `make install-hooks`).
 #
-# These checks are language-independent and read only the staged index
-# (`--cached`); working-tree files are never modified or restaged, so
-# partially staged files are safe.
+# Every check reads the staged index, never the working tree, and nothing is
+# modified or restaged, so partially staged files are safe.
 set -eu
 
 cd "$(git rev-parse --show-toplevel)"
@@ -15,5 +14,46 @@ fi
 
 if git grep --cached -n -I -E '^(<<<<<<<|>>>>>>>)( |$)' -- .; then
   echo "pre-commit: unresolved merge conflict markers found in staged files." >&2
+  exit 1
+fi
+
+# Checks one staged file: gofmt for Go, a syntax-only parse for shell scripts.
+check='
+f=${1-}
+[ -n "$f" ] || exit 0
+# Regular files only: a symlink blob is its target path, not source.
+case $(git --literal-pathspecs ls-files -s -- "$f") in 100*) ;; *) exit 0 ;; esac
+
+case $f in
+*.go)
+  command -v gofmt >/dev/null 2>&1 || {
+    echo "pre-commit: gofmt not found on PATH; install Go to commit Go files." >&2
+    exit 1
+  }
+  if ! out=$(git show ":0:$f" | gofmt -l); then
+    echo "pre-commit: $f: staged content does not parse as Go (see error above)." >&2
+    exit 1
+  fi
+  if [ -n "$out" ]; then
+    echo "pre-commit: $f is not gofmt-formatted. Run: gofmt -w \"$f\", then stage the fix with git add (git add -p keeps a partial staging)." >&2
+    exit 1
+  fi
+  ;;
+esac
+
+case $(git show ":0:$f" | head -n 1 | tr -d "\000") in
+"#!"*bash*) shell=bash ;;
+"#!"*/sh | "#!"*/sh" "* | "#!"*" sh" | "#!"*" sh "* | "#!"*dash*) shell=sh ;;
+"#!"*) exit 0 ;;
+*) case $f in *.sh) shell=sh ;; *) exit 0 ;; esac ;;
+esac
+if ! git show ":0:$f" | "$shell" -n; then
+  echo "pre-commit: $f: staged content has a shell syntax error ($shell -n, see above). Fix it and stage the fix with git add." >&2
+  exit 1
+fi
+'
+
+# xargs runs every file before failing, so one commit attempt reports them all.
+if ! git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 -n 1 sh -c "$check" sh; then
   exit 1
 fi
