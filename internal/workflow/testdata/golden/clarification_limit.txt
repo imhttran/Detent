@@ -1,0 +1,110 @@
+run: err=workflow <id> failed: clarification limit reached for task requirements awaiting=false stopped=false
+--- events
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+human task=requirements attempt=1 clarification/requested origin= {"questions":["Which?"],"round":1}
+human task=requirements attempt=0 clarification/answered origin= {"answers":["answer"],"questions":["Which?"],"round":1}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+human task=requirements attempt=1 clarification/requested origin= {"questions":["Which?"],"round":2}
+human task=requirements attempt=0 clarification/answered origin= {"answers":["answer"],"questions":["Which?"],"round":2}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_failed/clarification_limit origin=MOCK {"questions":["Which?"]}
+engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"clarification limit reached for task requirements"}
+--- state
+{
+ "Status": "failed",
+ "PlanRevision": 1,
+ "FallbackEnabled": false,
+ "WarmWait": false,
+ "Brownfield": false,
+ "CandidatePlan": 0,
+ "PlanUpstream": {},
+ "Tasks": [
+  {
+   "Key": "requirements",
+   "Status": "failed",
+   "ResultStatus": "",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "clarification limit reached",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 2,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": true,
+   "Feedback": null
+  },
+  {
+   "Key": "architecture",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "planning",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  }
+ ],
+ "Approvals": null,
+ "Clarifications": [
+  {
+   "task": "requirements",
+   "revision": 1,
+   "round": 1,
+   "questions": [
+    "Which?"
+   ],
+   "answers": [
+    "answer"
+   ],
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  },
+  {
+   "task": "requirements",
+   "revision": 1,
+   "round": 2,
+   "questions": [
+    "Which?"
+   ],
+   "answers": [
+    "answer"
+   ],
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  }
+ ],
+ "Artifacts": null,
+ "Pending": null,
+ "Faults": null,
+ "IgnoreBefore": false,
+ "SourceFPSeen": true
+}

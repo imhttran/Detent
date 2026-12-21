@@ -9,7 +9,9 @@ esac
 test_dir=$(CDPATH= cd "$test_dir" && pwd)
 install_script=$test_dir/install-skills.sh
 
-CANONICAL_SKILLS="requirements architecture planning implementation testing documentation review release project-pickup"
+LIFECYCLE_SKILLS="requirements architecture planning implementation testing documentation review release"
+OPERATOR_SKILLS="skill-review project-pickup"
+CANONICAL_SKILLS="$LIFECYCLE_SKILLS $OPERATOR_SKILLS"
 
 tmp_root=$(mktemp -d "${TMPDIR:-/tmp}/install-skills-test.XXXXXX")
 cleanup() {
@@ -75,7 +77,7 @@ new_fixture() {
   printf '# Shared contract\n' > "$fixture/.agents/skills/CONTRACT.md"
   for name in $CANONICAL_SKILLS; do
     mkdir -p "$fixture/.agents/skills/$name"
-    printf '%s\n' '---' "name: $name" 'description: fixture skill' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
+    printf '%s\n' '---' "name: $name" 'description: fixture skill' 'disable-model-invocation: true' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
   done
   printf '@AGENTS.md\n' > "$fixture/CLAUDE.md"
   printf '# AGENTS\n' > "$fixture/AGENTS.md"
@@ -178,7 +180,7 @@ snapshot_tree() {
 new_fixture
 f=$fixture
 expect_success "fresh install succeeds" "$f"
-assert_true "fresh install creates all nine relative symlinks" assert_installed_links "$f"
+assert_true "fresh install creates all ten relative symlinks" assert_installed_links "$f"
 
 # Repeated installation.
 before_meta=$(existing_metadata "$f")
@@ -273,6 +275,26 @@ expect_failure "missing canonical skill fails install" "$f"
 assert_output_contains "missing canonical skill error is actionable" "canonical skill directory missing"
 expect_failure "missing canonical skill fails verify" "$f" --check
 assert_false "failed install leaves .claude untouched" test -e "$f/.claude"
+
+# Missing operator skills.
+for op in $OPERATOR_SKILLS; do
+  new_fixture
+  f=$fixture
+  rm -rf "$f/.agents/skills/$op"
+  expect_failure "missing operator skill $op fails install" "$f"
+  assert_output_contains "missing operator skill error is actionable" "canonical skill directory missing"
+  expect_failure "missing operator skill $op fails verify" "$f" --check
+done
+
+# Operator skills must require manual invocation.
+for op in $OPERATOR_SKILLS; do
+  new_fixture
+  f=$fixture
+  printf '%s\n' '---' "name: $op" 'description: fixture skill' '---' '' 'Fixture body.' > "$f/.agents/skills/$op/SKILL.md"
+  expect_failure "operator skill $op without disable-model-invocation fails install" "$f"
+  expect_failure "operator skill $op without disable-model-invocation fails verify" "$f" --check
+  assert_output_contains "operator invocation error is actionable" "disable-model-invocation: true"
+done
 
 # Missing or empty SKILL.md.
 new_fixture

@@ -83,7 +83,7 @@ install-skills: ## Install missing Claude skill symlinks idempotently
 install-config: ## Create a local .env from .env.example when missing (idempotent, permissions 600)
 	sh scripts/install-config.sh
 
-verify-skills: ## Validate canonical skills, Claude symlinks, and CLAUDE.md
+verify-skills: ## Validate lifecycle and operator skills, Claude symlinks, and CLAUDE.md
 	sh scripts/install-skills.sh --check
 
 test-scripts: ## Run tests for repository setup scripts

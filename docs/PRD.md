@@ -89,7 +89,8 @@ The target repository is the current working directory; runtime state lives in i
 
 ### FR-9 Skills and operations
 
-- Canonical lifecycle skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`. The additional operator-invocation workflow skill `project-pickup` selects, claims, implements, verifies, and opens a pull request for one eligible GitHub Project issue without adding engine or scheduler behavior.
+- Canonical lifecycle skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`.
+- Operator skills are manually invoked skills under `.agents/skills/` (currently the read-only `skill-review` utility and the `project-pickup` workflow) and set `disable-model-invocation: true` so agent harnesses do not select them automatically. Detent's planner, result validator, JSON schema, and automatic scheduling accept only the eight lifecycle skills; operator skills are never dispatched automatically. `project-pickup` selects, claims, implements, verifies, and opens a pull request for one eligible GitHub Project issue without adding engine or scheduler behavior.
 - Makefile provides build, run, format, lint, test, race, coverage, verify, clean, install-hooks, install-skills, verify-skills, test-scripts, setup, preflight, and smoke targets.
 - Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`.
 - CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge.
@@ -101,7 +102,7 @@ flowchart LR
     OP([Operator]) --> CLI[detent CLI]
     CLI --> CFG[detent.json config]
     CLI --> ENG[workflow engine]
-    ENG --> SKILLS[canonical skills]
+    ENG --> SKILLS[canonical lifecycle skills]
     ENG --> PROV[provider adapter]
     PROV --> CLAUDE[native Claude Code identity]
     PROV --> OLLAMA[Ollama-hosted Claude identity]
@@ -115,11 +116,11 @@ Package responsibilities:
 
 - `cmd/detent`: CLI commands, config/skills discovery, operator flows, signals.
 - `internal/config`: strict target config loading and validation.
-- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier.
+- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier. The engine is split by responsibility: `lifecycle.go` (run/resume and scheduling), `attempt.go` (attempt execution and fault injection), `result.go` (result gating, verification, failure handling, replanning), `checkpoint.go` (approvals, clarifications, recovery, stop).
 - `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
 - `internal/workspace`: workspace copy, Git checkpoints/apply, policy, secret scan, sandbox/exec runner, probes.
 - `internal/state`: atomic state, event log, artifacts, metrics.
-- `internal/skill`: canonical skill loading, strict result validation, JSON schema generation.
+- `internal/skill`: canonical lifecycle skill loading, strict result validation, JSON schema generation.
 
 ## 4. Risks and limitations
 

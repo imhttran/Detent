@@ -1,11 +1,12 @@
 ---
 name: project-pickup
 description: Select, claim, implement, verify, and submit the next eligible GitHub Project issue in Ready status using Detent workflows.
+disable-model-invocation: true
 ---
 
 # Project Pickup Skill
 
-Operator-invocation workflow skill for Phase 1 of automated backlog execution. One invocation handles at most one issue and stops after reporting. This is a skill-only workflow: it adds no scheduler, polling loop, dispatcher, queue, daemon, or Go engine change. The eight canonical lifecycle skills (`requirements`, `architecture`, `planning`, `implementation`, `testing`, `review`, `documentation`, `release`) and `CONTRACT.md` remain the implementation and review rules; this skill orchestrates them for one GitHub Project issue.
+Operator skill (manually invoked workflow) for Phase 1 of automated backlog execution. One invocation handles at most one issue and stops after reporting. This is a skill-only workflow: it adds no scheduler, polling loop, dispatcher, queue, daemon, or Go engine change. The eight canonical lifecycle skills (`requirements`, `architecture`, `planning`, `implementation`, `testing`, `review`, `documentation`, `release`) and `CONTRACT.md` remain the implementation and review rules; this skill orchestrates them for one GitHub Project issue.
 
 ## Verified Detent project conventions
 

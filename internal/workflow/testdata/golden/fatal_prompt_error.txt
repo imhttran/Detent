@@ -1,0 +1,81 @@
+run: err=workflow <id> failed: task architecture: skill: read <dir>/.agents/skills/architecture/SKILL.md: open <dir>/.agents/skills/architecture/SKILL.md: no such file or directory awaiting=false stopped=false
+--- events
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
+engine task=architecture attempt=1 task_failed/fatal origin=MOCK {"error":"skill: read <dir>/.agents/skills/architecture/SKILL.md: open <dir>/.agents/skills/architecture/SKILL.md: no such file or directory","model":"mock","provider":"mock"}
+engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"task architecture: skill: read <dir>/.agents/skills/architecture/SKILL.md: open <dir>/.agents/skills/architecture/SKILL.md: no such file or directory"}
+--- state
+{
+ "Status": "failed",
+ "PlanRevision": 1,
+ "FallbackEnabled": false,
+ "WarmWait": false,
+ "Brownfield": false,
+ "CandidatePlan": 0,
+ "PlanUpstream": {},
+ "Tasks": [
+  {
+   "Key": "requirements",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "architecture",
+   "Status": "failed",
+   "ResultStatus": "",
+   "Provider": "mock",
+   "Model": "mock",
+   "Origin": "",
+   "LastError": "skill: read <dir>/.agents/skills/architecture/SKILL.md: open <dir>/.agents/skills/architecture/SKILL.md: no such file or directory",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": true,
+   "Feedback": null
+  },
+  {
+   "Key": "planning",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  }
+ ],
+ "Approvals": null,
+ "Clarifications": null,
+ "Artifacts": [
+  "requirements/requirements.md r1 a1 <hex>"
+ ],
+ "Pending": null,
+ "Faults": null,
+ "IgnoreBefore": false,
+ "SourceFPSeen": true
+}

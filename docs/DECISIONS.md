@@ -12,7 +12,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D6  | Role-independent Claude Code/Ollama provider identities and deterministic mock            | Accepted (implemented)                                       |
 | D7  | Engine-owned deterministic verification and policy gates using configured argv commands   | Accepted (implemented)                                       |
 | D8  | Bounded retries, eligible fallback, rollback, safe stop/resume, and controlled replanning | Accepted (implemented)                                       |
-| D9  | Canonical lifecycle skills; EGM external and optional                                     | Accepted (implemented)                                       |
+| D9  | Canonical lifecycle and operator skills; EGM external and optional                        | Accepted (implemented)                                       |
 | D10 | Separate bundled skills location for orchestrating external targets                       | Accepted (implemented)                                       |
 | D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
@@ -72,11 +72,11 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Rationale:** Simple deterministic rules cover recovery and governance without a workflow DSL or distributed state machine.
 - **Consequences:** Replanning repeats work and needs fresh approvals; unrecovered failures remain failed.
 
-## D9: Canonical skills and optional external review
+## D9: Canonical lifecycle and operator skills; optional external review
 
-- **Decision:** Keep eight canonical lifecycle skills in `.agents/skills/` with a shared `CONTRACT.md`; `.claude/skills/<name>` are relative symlinks; `AGENTS.md` is authoritative and `CLAUDE.md` imports it. EGM or another external reviewer is optional, read-only independent review and not a runtime dependency.
-- **Rationale:** One canonical location avoids duplicated skill content and works for Claude Code, Ollama-backed Claude Code, and AGENTS.md-compatible agents.
-- **Consequences:** Skill validation is part of `make verify`; same-context review is never labeled independent.
+- **Decision:** Keep eight canonical lifecycle skills in `.agents/skills/` with a shared `CONTRACT.md`; `.claude/skills/<name>` are relative symlinks; `AGENTS.md` is authoritative and `CLAUDE.md` imports it. Operator skills are manually invoked skills (currently the read-only `skill-review` utility and the `project-pickup` workflow) stored under `.agents/skills/<name>/SKILL.md` with `disable-model-invocation: true` and relative Claude symlinks so agent harnesses do not select them automatically; Detent never accepts them as lifecycle tasks or dispatches them automatically, and their outputs do not change the lifecycle JSON contract. EGM or another external reviewer is optional, read-only independent review and not a runtime dependency.
+- **Rationale:** One canonical location avoids duplicated skill content and works for Claude Code, Ollama-backed Claude Code, and AGENTS.md-compatible agents; separating lifecycle and operator skills keeps deterministic scheduling and the JSON result contract unchanged while allowing operator utilities.
+- **Consequences:** Skill validation is part of `make verify`; lifecycle task planning and results remain limited to the eight lifecycle skills; same-context review is never labeled independent.
 
 ## D10: Bundled skills location and `DETENT_HOME`
 
@@ -93,7 +93,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 ## D12: Deferred enhancements
 
-- **Decision:** Simplified engine architecture, configurable approval policies, quota-aware fallback, selective replanning, human-readable workflow names, GitHub Issues/PR integration, improved one-shot execution, noninteractive clarification, workflow visualization, advanced metrics/provider comparison, cross-platform sandboxing, HTTP API/dashboard, distributed execution, and adaptive model routing are deferred roadmap items and are not implemented by the standalone migration.
+- **Decision:** Configurable approval policies, quota-aware fallback, selective replanning, human-readable workflow names, GitHub Issues/PR integration, improved one-shot execution, noninteractive clarification, workflow visualization, advanced metrics/provider comparison, cross-platform sandboxing, HTTP API/dashboard, distributed execution, and adaptive model routing are deferred roadmap items and are not implemented by the standalone migration.
 - **Consequences:** They require explicit authorization and design decisions before implementation; backlog management is handled separately.
 
 ## D13: Workspace hardening against target and agent content
@@ -111,6 +111,6 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 ## D15: Skill-only GitHub Project pickup workflow (Phase 1)
 
 - **Context:** Automating backlog execution without adding a scheduler, polling service, dispatcher, or Go engine change requires a defined coding-agent workflow over the existing GitHub Project.
-- **Decision:** Add `.agents/skills/project-pickup/SKILL.md` and its `.claude/skills/project-pickup` relative symlink as an operator-invocation workflow skill with Preview, Pickup, and Resume modes. It discovers the repository-linked GitHub Project and its field, status, and priority identifiers at runtime, selects one eligible `Ready` issue deterministically (priority, oldest creation date, then issue number), revalidates and claims it with project status `In progress` plus assignment, works in an isolated branch and worktree using the existing lifecycle skills and verification gates, and opens a linked pull request with project status `In review`. It does not add engine code, a scheduler, polling, a dispatcher, or GitHub Project configuration changes; claiming is not atomic across concurrent agents.
+- **Decision:** Add `.agents/skills/project-pickup/SKILL.md` and its `.claude/skills/project-pickup` relative symlink as a manually invoked operator skill (`disable-model-invocation: true`) with Preview, Pickup, and Resume modes. It discovers the repository-linked GitHub Project and its field, status, and priority identifiers at runtime, selects one eligible `Ready` issue deterministically (priority, oldest creation date, then issue number), revalidates and claims it with project status `In progress` plus assignment, works in an isolated branch and worktree using the existing lifecycle skills and verification gates, and opens a linked pull request with project status `In review`. It does not add engine code, a scheduler, polling, a dispatcher, or GitHub Project configuration changes; claiming is not atomic across concurrent agents.
 - **Rationale:** Delivers Phase 1 backlog pickup with existing GitHub authentication and repository gates while keeping orchestration deterministic and the change surface small.
 - **Consequences:** Concurrent invocations can race between revalidation and claim; operators must handle blocked escalation manually because the project has no blocked status option; priority may require the issue-body fallback while the project Priority field is unset; engine-level GitHub integration remains deferred (D12).
