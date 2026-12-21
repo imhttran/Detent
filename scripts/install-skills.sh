@@ -1,21 +1,24 @@
 #!/bin/sh
-# Install and validate repository-local Claude Code lifecycle skill symlinks.
+# Install and validate repository-local Claude Code skill symlinks.
 #
 # Default mode creates missing .claude/skills/<name> symlinks. --check validates
-# the canonical skills, Claude symlinks, and CLAUDE.md without modifying files.
+# lifecycle and operator skills, Claude symlinks, and CLAUDE.md without modifying files.
 
 set -eu
 
-CANONICAL_SKILLS="requirements architecture planning implementation testing documentation review release"
+# Lifecycle skills are scheduled by Detent; operator skills are manually invoked.
+LIFECYCLE_SKILLS="requirements architecture planning implementation testing documentation review release"
+OPERATOR_SKILLS="skill-review"
+CANONICAL_SKILLS="$LIFECYCLE_SKILLS $OPERATOR_SKILLS"
 
 usage() {
   cat <<'EOF'
 Usage: scripts/install-skills.sh [--check]
 
-Validate the canonical lifecycle skills and create any missing relative Claude
+Validate lifecycle and operator skills and create any missing relative Claude
 skill symlinks under .claude/skills/ without overwriting conflicts.
 
-  --check       validate canonical skills, symlinks, and CLAUDE.md (read-only)
+  --check       validate lifecycle and operator skills, symlinks, and CLAUDE.md (read-only)
   -h, --help    show this help
 EOF
 }
@@ -202,7 +205,7 @@ if [ "$mode" = check ]; then
     check_symlink "$name" || fail "missing Claude skill symlink: .claude/skills/$name (run 'make install-skills')"
   done
   validate_claude_md
-  printf 'Claude skill symlinks verified (8 skills).\n'
+  printf 'Claude skill symlinks verified (9 skills).\n'
   exit 0
 fi
 
@@ -222,4 +225,4 @@ if [ -n "$missing" ]; then
     printf 'installed .claude/skills/%s -> ../../.agents/skills/%s\n' "$name" "$name"
   done
 fi
-printf 'Claude skill symlinks are ready (8 skills).\n'
+printf 'Claude skill symlinks are ready (9 skills).\n'

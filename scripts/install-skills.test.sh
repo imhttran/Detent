@@ -9,7 +9,9 @@ esac
 test_dir=$(CDPATH= cd "$test_dir" && pwd)
 install_script=$test_dir/install-skills.sh
 
-CANONICAL_SKILLS="requirements architecture planning implementation testing documentation review release"
+LIFECYCLE_SKILLS="requirements architecture planning implementation testing documentation review release"
+OPERATOR_SKILLS="skill-review"
+CANONICAL_SKILLS="$LIFECYCLE_SKILLS $OPERATOR_SKILLS"
 
 tmp_root=$(mktemp -d "${TMPDIR:-/tmp}/install-skills-test.XXXXXX")
 cleanup() {
@@ -178,7 +180,7 @@ snapshot_tree() {
 new_fixture
 f=$fixture
 expect_success "fresh install succeeds" "$f"
-assert_true "fresh install creates all eight relative symlinks" assert_installed_links "$f"
+assert_true "fresh install creates all nine relative symlinks" assert_installed_links "$f"
 
 # Repeated installation.
 before_meta=$(existing_metadata "$f")
@@ -273,6 +275,14 @@ expect_failure "missing canonical skill fails install" "$f"
 assert_output_contains "missing canonical skill error is actionable" "canonical skill directory missing"
 expect_failure "missing canonical skill fails verify" "$f" --check
 assert_false "failed install leaves .claude untouched" test -e "$f/.claude"
+
+# Missing operator skill.
+new_fixture
+f=$fixture
+rm -rf "$f/.agents/skills/skill-review"
+expect_failure "missing operator skill fails install" "$f"
+assert_output_contains "missing operator skill error is actionable" "canonical skill directory missing"
+expect_failure "missing operator skill fails verify" "$f" --check
 
 # Missing or empty SKILL.md.
 new_fixture

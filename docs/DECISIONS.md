@@ -12,7 +12,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D6  | Role-independent Claude Code/Ollama provider identities and deterministic mock            | Accepted (implemented)                                       |
 | D7  | Engine-owned deterministic verification and policy gates using configured argv commands   | Accepted (implemented)                                       |
 | D8  | Bounded retries, eligible fallback, rollback, safe stop/resume, and controlled replanning | Accepted (implemented)                                       |
-| D9  | Canonical lifecycle skills; EGM external and optional                                     | Accepted (implemented)                                       |
+| D9  | Canonical lifecycle and operator skills; EGM external and optional                        | Accepted (implemented)                                       |
 | D10 | Separate bundled skills location for orchestrating external targets                       | Accepted (implemented)                                       |
 | D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
@@ -71,11 +71,11 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Rationale:** Simple deterministic rules cover recovery and governance without a workflow DSL or distributed state machine.
 - **Consequences:** Replanning repeats work and needs fresh approvals; unrecovered failures remain failed.
 
-## D9: Canonical skills and optional external review
+## D9: Canonical lifecycle and operator skills; optional external review
 
-- **Decision:** Keep eight canonical lifecycle skills in `.agents/skills/` with a shared `CONTRACT.md`; `.claude/skills/<name>` are relative symlinks; `AGENTS.md` is authoritative and `CLAUDE.md` imports it. EGM or another external reviewer is optional, read-only independent review and not a runtime dependency.
-- **Rationale:** One canonical location avoids duplicated skill content and works for Claude Code, Ollama-backed Claude Code, and AGENTS.md-compatible agents.
-- **Consequences:** Skill validation is part of `make verify`; same-context review is never labeled independent.
+- **Decision:** Keep eight canonical lifecycle skills in `.agents/skills/` with a shared `CONTRACT.md`; `.claude/skills/<name>` are relative symlinks; `AGENTS.md` is authoritative and `CLAUDE.md` imports it. Operator skills are manually invoked utility skills (currently `skill-review`) stored under `.agents/skills/<name>/SKILL.md` with relative Claude symlinks; Detent never accepts them as lifecycle tasks or dispatches them automatically, and their outputs do not change the lifecycle JSON contract. EGM or another external reviewer is optional, read-only independent review and not a runtime dependency.
+- **Rationale:** One canonical location avoids duplicated skill content and works for Claude Code, Ollama-backed Claude Code, and AGENTS.md-compatible agents; separating lifecycle and operator skills keeps deterministic scheduling and the JSON result contract unchanged while allowing operator utilities.
+- **Consequences:** Skill validation is part of `make verify`; lifecycle task planning and results remain limited to the eight lifecycle skills; same-context review is never labeled independent.
 
 ## D10: Bundled skills location and `DETENT_HOME`
 

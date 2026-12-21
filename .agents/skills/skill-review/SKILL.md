@@ -5,7 +5,7 @@ description: Review agent skills read-only for correctness, clarity, security, r
 
 # Skill Review Skill
 
-Operator-invoked, read-only review skill for one agent skill or a related skill set. Use it only from an operator-skill location authorized by the governing policy. If Detent's policy permits only its eight canonical lifecycle skills, keep this skill external to that repository until the operator authorizes a policy change. It is not a lifecycle task skill and does not replace Detent's lifecycle `review`, approval checkpoints, or verification gates. Findings and verdicts are review output, never approvals or gates.
+Operator skill (manually invoked, read-only) for reviewing one agent skill or a related skill set. It is not a lifecycle task skill; Detent never dispatches it automatically, and it does not replace Detent's lifecycle `review`, approval checkpoints, or verification gates. Findings and verdicts are review output, never approvals or gates.
 
 ## Inputs, output, and boundaries
 
