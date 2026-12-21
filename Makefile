@@ -4,10 +4,12 @@ SHELL := /bin/sh
 GO ?= go
 BIN_DIR ?= bin
 BINARY ?= $(BIN_DIR)/detent
+HOST_OS ?= $(shell uname -s 2>/dev/null || echo unknown)
+MACOS_SANDBOX ?= /usr/bin/sandbox-exec
 GO_FILES = $(shell find . -name '*.go' -type f -not -path './bin/*' -not -path './var/*' -not -path './examples/*')
 GO_LINT = test -z "$$(gofmt -l $(GO_FILES))" && $(GO) vet ./...
 
-.PHONY: help build run format lint test race coverage verify clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
+.PHONY: help build run format lint test race coverage verify verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
 
 help: ## Display available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -36,14 +38,37 @@ coverage: ## Generate Go statement coverage
 	$(GO) test -coverprofile=build/coverage.out ./...
 	$(GO) tool cover -func=build/coverage.out
 
-verify: ## Run formatting, vet, tests, race, coverage, scripts, skills, and build verification
+verify-build: ## Verify all packages build
+	$(GO) build -o /dev/null ./...
+
+verify-linux: ## Run the complete platform-independent verification gate (Ubuntu CI)
 	$(MAKE) verify-skills
 	$(MAKE) test-scripts
 	$(MAKE) lint
 	$(MAKE) test
 	$(MAKE) race
 	$(MAKE) coverage
-	$(GO) build -o /dev/null ./...
+	$(MAKE) verify-build
+
+verify-macos: ## Run macOS-specific verification (requires macOS with sandbox-exec)
+	@if [ "$(HOST_OS)" != "Darwin" ]; then \
+		printf 'verify-macos: unsupported platform %s; requires macOS (Darwin).\n' "$(HOST_OS)" >&2; \
+		exit 1; \
+	fi
+	@if [ ! -x "$(MACOS_SANDBOX)" ]; then \
+		printf 'verify-macos: required macOS sandbox %s is missing or not executable.\n' "$(MACOS_SANDBOX)" >&2; \
+		exit 1; \
+	fi
+	$(MAKE) verify-skills
+	$(MAKE) test-scripts
+	$(MAKE) verify-build
+	RUN_SANDBOX_VERIFY=1 $(GO) test -count=1 -v ./internal/workspace
+	$(GO) test -count=1 -v ./cmd/detent -run '^TestStandaloneCLIWorkflowExample$$'
+	$(GO) test -count=1 -v ./internal/workflow -run '^(TestTerminalPrompter.*|TestApprovalPendingNonTTYAndResume|TestAwaitingHumanErrorMessage|TestPrintableEscapesTerminalControls)$$'
+	$(GO) test -count=1 -v ./internal/provider -run '^TestClaudeTimeoutAndCancel$$'
+
+verify: ## Run the complete local verification gate
+	$(MAKE) verify-linux
 
 clean: ## Remove build artifacts (runtime data under var/ is preserved)
 	rm -rf $(BIN_DIR) build coverage.out

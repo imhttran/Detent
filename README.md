@@ -115,7 +115,7 @@ flowchart TD
 ```sh
 make install-hooks     # repository-local core.hooksPath=.githooks
 make install-skills    # idempotent Claude skill symlinks
-make verify            # format, vet, tests, race, coverage, skills/scripts, build
+make verify            # complete local gate (skills/scripts, format, vet, tests, race, coverage, build)
 make build             # builds bin/detent
 ./bin/detent help
 ```
@@ -344,7 +344,9 @@ make lint            # gofmt check + go vet
 make test            # go test ./...
 make race            # go test -race ./...
 make coverage        # coverage report under build/coverage.out
-make verify          # skills/scripts, format check, vet, tests, race, coverage, build
+make verify          # complete local gate (skills/scripts, format, vet, tests, race, coverage, build)
+make verify-linux    # platform-independent gate used by Ubuntu CI
+make verify-macos    # macOS-only sandbox, workspace, process/TTY, and setup-script checks
 make install-hooks   # repository-local Git hooks
 make install-skills  # idempotent Claude skill symlinks
 make verify-skills   # validate skills + symlinks
@@ -355,7 +357,7 @@ git diff --check
 ```
 
 - Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify`.
-- GitHub Actions verifies the standalone Go module on Ubuntu and macOS without provider credentials; the macOS-only end-to-end sandbox test skips on Ubuntu.
+- GitHub Actions runs two independent jobs without provider credentials: Ubuntu runs `make verify-linux` (the complete platform-independent gate) and macOS runs `make verify-macos` (macOS-only sandbox, workspace, process/TTY, and setup-script portability checks). See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for the verification split; optimizing workflow steps does not eliminate GitHub-hosted runner allocation delays. Live-provider `make smoke` verification is opt-in and never runs in CI.
 - Never claim real-provider execution unless it was actually performed; label mock and controlled-fault runs as such.
 
 ## Related documentation
@@ -364,5 +366,6 @@ git diff --check
 - [docs/PRD.md](docs/PRD.md) — requirements and architecture.
 - [docs/PLAN.md](docs/PLAN.md) — implementation plan and deferred roadmap.
 - [docs/DECISIONS.md](docs/DECISIONS.md) — architectural decisions and trade-offs.
+- [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) — branching, worktree isolation, hooks, and verification/CI responsibilities.
 - [.agents/skills/CONTRACT.md](.agents/skills/CONTRACT.md) — shared lifecycle skill contract.
 - [examples/target-repo](examples/target-repo/) — minimal external target example.
