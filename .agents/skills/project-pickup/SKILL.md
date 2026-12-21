@@ -72,9 +72,7 @@ Preview mode never claims. Resume mode validates an existing claim instead of cl
 - Synchronize with the latest default branch in the primary checkout: `git fetch origin` and use `origin/<default-branch>` as the baseline unless an approved dependency requires another branch. Preserve existing worktrees, branches, uncommitted user changes, and active work.
 - Check `git worktree list` and branch existence before creating anything. Never switch branches in, reset, clean, or remove another worktree. If a conflicting branch/worktree or uncommitted overlap exists, stop as a blocker.
 - Choose a branch following `docs/GIT-WORKFLOW.md`: `<type>/<issue-number>-<slug>`, where type is `fix`, `docs`, `test`, `refactor`, `chore`, or default `feat`, and the slug is a short lowercase hyphenated title. Verify the branch and worktree path do not already exist.
-- Create an isolated worktree from the synced default branch, for example under the repository's gitignored `var/worktrees/<issue-number>-<slug>` path:
-  `mkdir -p var/worktrees && git worktree add "var/worktrees/<issue-number>-<slug>" -b "<branch>" "origin/<default-branch>"`
-  Work only in this worktree for implementation. Do not implement on `main`.
+- Create or reuse an isolated worktree from the synced default branch following the canonical development worktree location policy in `docs/GIT-WORKFLOW.md`. Reuse the existing worktree and branch when resuming. Work only in this worktree for implementation; do not implement on `main`.
 
 ## Implement
 
