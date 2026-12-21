@@ -167,16 +167,22 @@ func TestCheckpointCommitsOnlyTheCheckedIndex(t *testing.T) {
 func TestRunKillsBackgroundChildren(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "late")
 	for _, redirect := range []string{">/dev/null 2>&1", ""} {
-		res, err := ExecRunner{}.Run(context.Background(), Command{
-			Name:    "/bin/sh",
-			Args:    []string{"-c", "(sleep 30; touch " + marker + ") " + redirect + " & echo $$"},
-			Timeout: 20 * time.Second,
-		})
-		if err != nil || res.ExitCode != 0 || res.TimedOut {
-			t.Fatalf("res=%+v err=%v", res, err)
+		iterations := 1
+		if redirect != "" {
+			iterations = 10
 		}
-		if GroupAlive(res.PID) {
-			t.Fatalf("background child outlived the command (redirect %q)", redirect)
+		for i := 0; i < iterations; i++ {
+			res, err := ExecRunner{}.Run(context.Background(), Command{
+				Name:    "/bin/sh",
+				Args:    []string{"-c", "(sleep 30; touch " + marker + ") " + redirect + " & echo $$"},
+				Timeout: 20 * time.Second,
+			})
+			if err != nil || res.ExitCode != 0 || res.TimedOut {
+				t.Fatalf("res=%+v err=%v", res, err)
+			}
+			if GroupAlive(res.PID) {
+				t.Fatalf("background child outlived the command (redirect %q, iteration %d)", redirect, i)
+			}
 		}
 	}
 }

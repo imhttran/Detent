@@ -121,9 +121,9 @@ func (r ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 		}
 	}
 	// Background descendants must not outlive the command and edit the
-	// workspace after its checks.
-	killGroup(cmd.Process.Pid, syscall.SIGKILL)
-	waitGroupGone(cmd.Process.Pid, time.Second)
+	// workspace after its checks. Retry the group kill so a descendant forked
+	// concurrently with the first signal cannot survive.
+	killGroupAndWait(cmd.Process.Pid, 2*time.Second)
 	exitCode := 0
 	if errors.Is(waitErr, exec.ErrWaitDelay) {
 		exitCode = cmd.ProcessState.ExitCode()
@@ -152,11 +152,14 @@ func killGroup(pid int, sig syscall.Signal) {
 	_ = syscall.Kill(-pid, sig)
 }
 
-func waitGroupGone(pid int, timeout time.Duration) {
+func killGroupAndWait(pid int, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		err := syscall.Kill(-pid, 0)
-		if err == syscall.ESRCH {
+	for {
+		killGroup(pid, syscall.SIGKILL)
+		if syscall.Kill(-pid, 0) == syscall.ESRCH {
+			return
+		}
+		if !time.Now().Before(deadline) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
