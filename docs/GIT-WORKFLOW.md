@@ -61,15 +61,9 @@ Use the latest verified `origin/main` as the starting baseline unless an approve
 
 `make install-hooks` sets `core.hooksPath=.githooks` for this repository only; global Git configuration is not changed.
 
-`pre-commit` checks the staged content, not the working tree, so partially staged files are judged by what will be committed. It rejects:
+`pre-commit` checks the staged index, not the working tree, so partially staged files are judged by what will be committed. It rejects staged whitespace errors and unresolved merge-conflict markers. It never modifies or stages files; stage the corrected file after fixing an error (`git add -p` keeps a partial staging).
 
-- whitespace errors and merge-conflict markers;
-- staged Go files that are not `gofmt`-formatted or do not parse;
-- staged shell scripts (`sh`, `dash` or `bash` shebang, or `.sh` without a shebang) with syntax errors.
-
-It never modifies or stages files. To fix a formatting failure, run `gofmt -w <file>` and stage the result (`git add -p` keeps a partial staging).
-
-`pre-push` runs `make verify`.
+`pre-push` runs `make verify`, which covers Go formatting, `go vet`, tests, race detection, coverage, setup scripts, skills, and build verification.
 
 ### Verification and CI
 
