@@ -115,7 +115,7 @@ Package responsibilities:
 
 - `cmd/detent`: CLI commands, config/skills discovery, operator flows, signals.
 - `internal/config`: strict target config loading and validation.
-- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier.
+- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier. The engine is split by responsibility: `lifecycle.go` (run/resume and scheduling), `attempt.go` (attempt execution and fault injection), `result.go` (result gating, verification, failure handling, replanning), `checkpoint.go` (approvals, clarifications, recovery, stop).
 - `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
 - `internal/workspace`: workspace copy, Git checkpoints/apply, policy, secret scan, sandbox/exec runner, probes.
 - `internal/state`: atomic state, event log, artifacts, metrics.

@@ -1,0 +1,98 @@
+run: err=workflow <id> failed: policy violation: read-only task planning changed files awaiting=false stopped=false
+--- events
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
+human task=architecture attempt=1 approval/requested origin= {"kind":"design","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
+human task=architecture attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"design","revision":1,"subject_hash":"<hex>"}
+engine task=architecture attempt=1 task_completed/COMPLETED origin=MOCK {"artifact_hash":"<hex>","model":"mock-model","provider":"mock"}
+engine task=planning attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"planning"}
+engine task=planning attempt=1 policy/violation origin=MOCK {"violations":[{"detail":"read-only task changed repository files","kind":"read_only_integrity"}]}
+engine task=planning attempt=1 rollback/rolled_back origin=MOCK {"reason":"read_only_integrity"}
+engine task=planning attempt=1 task_failed/policy_violation origin=MOCK {"reason":"read-only task changed files"}
+engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"policy violation: read-only task planning changed files"}
+--- state
+{
+ "Status": "failed",
+ "PlanRevision": 1,
+ "FallbackEnabled": false,
+ "WarmWait": false,
+ "Brownfield": false,
+ "CandidatePlan": 0,
+ "PlanUpstream": {},
+ "Tasks": [
+  {
+   "Key": "requirements",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "architecture",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "planning",
+   "Status": "failed",
+   "ResultStatus": "",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "read-only integrity violation",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": true,
+   "Feedback": null
+  }
+ ],
+ "Approvals": [
+  {
+   "kind": "design",
+   "task": "architecture",
+   "subject_hash": "<hex>",
+   "revision": 1,
+   "decision": "approved",
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  }
+ ],
+ "Clarifications": null,
+ "Artifacts": [
+  "requirements/requirements.md r1 a1 <hex>",
+  "architecture/design.md r1 a1 <hex>"
+ ],
+ "Pending": null,
+ "Faults": null,
+ "IgnoreBefore": false,
+ "SourceFPSeen": true
+}

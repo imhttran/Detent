@@ -14,6 +14,10 @@ Detent was extracted from its previous monorepo into a standalone Go project:
 6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the macOS verification sandbox.
 7. Established standalone Makefile, CI, `.gitignore`, `.editorconfig`, hooks, skills, and consolidated documentation.
 
+## 1a. Engine simplification (issue #9)
+
+Simplified the workflow engine (issue #9) without changing behavior: split the 2,289-line `engine.go` into `lifecycle.go`, `attempt.go`, `result.go`, and `checkpoint.go`; removed dead `attemptInfo` fields and redundant branches; routed the six unrecoverable task failures through one function and the format, verify, and verify_all failures through one handler; and reduced `processAttemptResult` from 169 lines (cyclomatic complexity 49) to 65 lines (23). Behavior is pinned by golden event and state traces in `internal/workflow/testdata/golden`; regenerate them only for a deliberate behavior change (`go test ./internal/workflow -run TestGoldenTraces -update`). Total production code grew by 31 lines (9,490 to 9,521, 0.33%) and the engine files by 31 lines (2,289 to 2,320, 1.35%); the gain is lower per-function complexity and clearer ownership, not size. The 38 golden scenarios do not cover planted Claude settings or provider ignore-rule violations (covered separately by `hardening_test.go`), resuming a failed workflow (`reopenFailedTasks`), two tasks awaiting a decision in one parallel batch, or exhausted-fallback failures in `prepareBatch`; the golden hashes are masked, so a change to what is hashed is caught only through approval-binding behavior.
+
 ## 2. Current verification gates
 
 - `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, `go test ./...`, `go test -race ./...`, coverage, and build verification.
@@ -29,7 +33,6 @@ The following enhancements are explicitly deferred and are **not implemented** i
 
 | Item                                                 | Status   | Scope summary                                                                                                                      |
 | ---------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Simplified engine architecture                       | Deferred | Reduce engine coordination complexity while preserving governance behavior and regression coverage.                                |
 | Configurable approval policies                       | Deferred | Operator-defined rules for which checkpoint kinds or risk classes require human approval beyond the current mandatory checkpoints. |
 | Quota-aware provider fallback                        | Deferred | Use provider quota/availability signals to choose eligible fallback timing without weakening retry or approval budgets.            |
 | Selective replanning                                 | Deferred | Replan only affected tasks rather than rerunning the entire task graph after upstream changes or review changes.                   |
