@@ -1,21 +1,24 @@
 #!/bin/sh
-# Install and validate repository-local Claude Code lifecycle skill symlinks.
+# Install and validate repository-local Claude Code skill symlinks.
 #
 # Default mode creates missing .claude/skills/<name> symlinks. --check validates
-# the canonical skills, Claude symlinks, and CLAUDE.md without modifying files.
+# lifecycle and operator skills, Claude symlinks, and CLAUDE.md without modifying files.
 
 set -eu
 
-CANONICAL_SKILLS="requirements architecture planning implementation testing documentation review release"
+# Lifecycle skills are scheduled by Detent; operator skills are manually invoked.
+LIFECYCLE_SKILLS="requirements architecture planning implementation testing documentation review release"
+OPERATOR_SKILLS="skill-review"
+CANONICAL_SKILLS="$LIFECYCLE_SKILLS $OPERATOR_SKILLS"
 
 usage() {
   cat <<'EOF'
 Usage: scripts/install-skills.sh [--check]
 
-Validate the canonical lifecycle skills and create any missing relative Claude
+Validate lifecycle and operator skills and create any missing relative Claude
 skill symlinks under .claude/skills/ without overwriting conflicts.
 
-  --check       validate canonical skills, symlinks, and CLAUDE.md (read-only)
+  --check       validate lifecycle and operator skills, symlinks, and CLAUDE.md (read-only)
   -h, --help    show this help
 EOF
 }
@@ -60,10 +63,23 @@ resolve_dir() {
   (CDPATH= cd -P "$1" 2>/dev/null && pwd -P)
 }
 
+is_operator_skill() {
+  for ios_name in $OPERATOR_SKILLS; do
+    if [ "$ios_name" = "$1" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 validate_skill_file() {
   vsf_name=$1
   vsf_file=$2
-  if ! vsf_error=$(awk -v want="$vsf_name" '
+  vsf_manual=0
+  if is_operator_skill "$vsf_name"; then
+    vsf_manual=1
+  fi
+  if ! vsf_error=$(awk -v want="$vsf_name" -v manual="$vsf_manual" '
     NR == 1 {
       if ($0 != "---") {
         bad = "missing frontmatter"
@@ -84,6 +100,9 @@ validate_skill_file() {
       } else if (line ~ /^description:/) {
         description = substr(line, 13)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", description)
+      } else if (line ~ /^disable-model-invocation:/) {
+        invocation = substr(line, 26)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", invocation)
       }
       next
     }
@@ -107,6 +126,10 @@ validate_skill_file() {
       }
       if (description == "") {
         print "missing description"
+        exit 1
+      }
+      if (manual == "1" && invocation != "true") {
+        print "operator skill must set disable-model-invocation: true"
         exit 1
       }
       if (!body) {
@@ -202,7 +225,7 @@ if [ "$mode" = check ]; then
     check_symlink "$name" || fail "missing Claude skill symlink: .claude/skills/$name (run 'make install-skills')"
   done
   validate_claude_md
-  printf 'Claude skill symlinks verified (8 skills).\n'
+  printf 'Claude skill symlinks verified (9 skills).\n'
   exit 0
 fi
 
@@ -222,4 +245,4 @@ if [ -n "$missing" ]; then
     printf 'installed .claude/skills/%s -> ../../.agents/skills/%s\n' "$name" "$name"
   done
 fi
-printf 'Claude skill symlinks are ready (8 skills).\n'
+printf 'Claude skill symlinks are ready (9 skills).\n'

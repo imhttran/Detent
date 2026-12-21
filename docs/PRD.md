@@ -89,7 +89,8 @@ The target repository is the current working directory; runtime state lives in i
 
 ### FR-9 Skills and operations
 
-- Canonical skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`.
+- Canonical lifecycle skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`.
+- Operator skills are manually invoked utility skills under `.agents/skills/` (currently `skill-review`) and set `disable-model-invocation: true` so agent harnesses do not select them automatically. Detent's planner, result validator, JSON schema, and automatic scheduling accept only the eight lifecycle skills; operator skills are never dispatched automatically.
 - Makefile provides build, run, format, lint, test, race, coverage, verify, clean, install-hooks, install-skills, verify-skills, test-scripts, setup, preflight, and smoke targets.
 - Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`.
 - CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge.
@@ -101,7 +102,7 @@ flowchart LR
     OP([Operator]) --> CLI[detent CLI]
     CLI --> CFG[detent.json config]
     CLI --> ENG[workflow engine]
-    ENG --> SKILLS[canonical skills]
+    ENG --> SKILLS[canonical lifecycle skills]
     ENG --> PROV[provider adapter]
     PROV --> CLAUDE[native Claude Code identity]
     PROV --> OLLAMA[Ollama-hosted Claude identity]
@@ -119,7 +120,7 @@ Package responsibilities:
 - `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
 - `internal/workspace`: workspace copy, Git checkpoints/apply, policy, secret scan, sandbox/exec runner, probes.
 - `internal/state`: atomic state, event log, artifacts, metrics.
-- `internal/skill`: canonical skill loading, strict result validation, JSON schema generation.
+- `internal/skill`: canonical lifecycle skill loading, strict result validation, JSON schema generation.
 
 ## 4. Risks and limitations
 

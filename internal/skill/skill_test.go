@@ -27,6 +27,19 @@ func TestValidateTreeCanonicalSkills(t *testing.T) {
 	}
 }
 
+func TestOperatorSkillIsNotLifecycleSkill(t *testing.T) {
+	root := filepath.Join("..", "..")
+	if len(CanonicalNames()) != 8 {
+		t.Fatalf("lifecycle skill count = %d, want 8", len(CanonicalNames()))
+	}
+	if ValidName("skill-review") {
+		t.Fatalf("operator skill accepted as lifecycle skill")
+	}
+	if _, err := Load(root, "skill-review"); err == nil {
+		t.Fatalf("expected unknown lifecycle skill error")
+	}
+}
+
 func TestLoadSkillFailures(t *testing.T) {
 	root := t.TempDir()
 	if _, err := Load(root, "nope"); err == nil {
