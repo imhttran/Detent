@@ -534,7 +534,6 @@ type attemptInfo struct {
 }
 
 type attemptResult struct {
-	info          attemptInfo
 	resp          *provider.Response
 	perr          *provider.Error
 	fatalErr      error

@@ -260,7 +260,7 @@ func (s *session) processReleaseReady(ctx context.Context, task *state.TaskState
 	}
 	subject := workspace.DiffHash(diff)
 	summary := fmt.Sprintf("Approve release readiness for task %q at plan revision %d (cumulative diff sha256 %s).", task.Spec.Key, s.st.PlanRevision, subject)
-	return s.approvalGate(ctx, task, info, state.ApprovalRelease, subject, summary, string(diff))
+	return s.approvalGate(ctx, task, info, state.ApprovalRelease, subject, summary)
 }
 
 func (s *session) processPlan(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
@@ -283,7 +283,7 @@ func (s *session) processPlan(ctx context.Context, task *state.TaskState, info a
 	}
 	subject := PlanDigest(result.Tasks)
 	summary := fmt.Sprintf("Approve plan revision %d (digest %s): %s", s.st.PlanRevision, subject, summarizePlan(result.Tasks))
-	return s.approvalGate(ctx, task, info, state.ApprovalPlan, subject, summary, "")
+	return s.approvalGate(ctx, task, info, state.ApprovalPlan, subject, summary)
 }
 
 func (s *session) processDesign(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
@@ -308,7 +308,7 @@ func (s *session) processDesign(ctx context.Context, task *state.TaskState, info
 		summary += " (" + strings.Join(artifactPaths, ", ") + ")"
 	}
 	summary += ": " + result.Summary
-	return s.approvalGate(ctx, task, info, state.ApprovalDesign, task.LastArtifactHash, summary, "")
+	return s.approvalGate(ctx, task, info, state.ApprovalDesign, task.LastArtifactHash, summary)
 }
 
 // checkSeedDependencies rejects plans depending on a seed task this workflow
@@ -364,7 +364,7 @@ func (s *session) processReadOnlyResult(ctx context.Context, task *state.TaskSta
 	}
 	if task.Spec.HighImpact {
 		summary := fmt.Sprintf("Approve read-only task %q result (plan revision %d): %s", task.Spec.Key, s.st.PlanRevision, result.Summary)
-		return s.approvalGate(ctx, task, info, state.ApprovalTask, task.LastArtifactHash, summary, "")
+		return s.approvalGate(ctx, task, info, state.ApprovalTask, task.LastArtifactHash, summary)
 	}
 	return s.finishTask(ctx, task, info, result.Status, resp, nil)
 }
@@ -505,7 +505,7 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 	if task.Spec.HighImpact {
 		subject := workspace.DiffHash(diff)
 		summary := fmt.Sprintf("Approve high-impact mutating task %q staged diff (sha256 %s, plan revision %d).", task.Spec.Key, subject, s.st.PlanRevision)
-		return s.approvalGate(ctx, task, info, state.ApprovalTask, subject, summary, string(diff))
+		return s.approvalGate(ctx, task, info, state.ApprovalTask, subject, summary)
 	}
 	commit, err := s.ws.Checkpoint("checkpoint: " + task.Spec.Key)
 	if err != nil {

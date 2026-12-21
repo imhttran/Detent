@@ -57,7 +57,7 @@ func syntheticResult(status, summary string, findings []string) skill.Result {
 }
 
 func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec state.TaskSpec) attemptResult {
-	res := attemptResult{info: info, provider: info.provider, model: info.model}
+	res := attemptResult{provider: info.provider, model: info.model}
 	if ctx.Err() != nil {
 		res.canceled = true
 		return res
@@ -158,9 +158,6 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 	}
 	if resp.Model != "" {
 		res.model = resp.Model
-	}
-	if resp.Profile != "" {
-		res.info.profile = resp.Profile
 	}
 	if spec.Mutating {
 		// Whatever the outcome: new ignore rules would hide files from every gate.

@@ -163,7 +163,7 @@ func (s *session) cleanWorkspaceForStale(reason string) error {
 	return nil
 }
 
-func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info attemptInfo, kind, subject, summary, diff string) error {
+func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info attemptInfo, kind, subject, summary string) error {
 	if existing := s.st.FindApproval(kind, task.Spec.Key, subject, s.st.PlanRevision); existing != nil && existing.Decision == state.DecisionApproved {
 		p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
 		return s.finalizeApproved(ctx, task, info, p)

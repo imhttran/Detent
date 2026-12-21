@@ -13,7 +13,10 @@ Detent was extracted from its previous monorepo into a standalone Go project:
 5. Generalized verification, infrastructure-failure classification, brownfield detection, policy checks, and prompts to be target-agnostic.
 6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the macOS verification sandbox.
 7. Established standalone Makefile, CI, `.gitignore`, `.editorconfig`, hooks, skills, and consolidated documentation.
-8. Simplified the workflow engine (issue #9) without changing behavior: split the 2,289-line `engine.go` into `lifecycle.go`, `attempt.go`, `result.go`, and `checkpoint.go`; removed dead `attemptInfo` fields and redundant branches; routed the six unrecoverable task failures through one function and the format, verify, and verify_all failures through one handler; and reduced `processAttemptResult` from 169 lines (cyclomatic complexity 49) to 65 lines (23). Behavior is pinned by golden event and state traces in `internal/workflow/testdata/golden`; regenerate them only for a deliberate behavior change (`go test ./internal/workflow -run TestGoldenTraces -update`). Total production size is unchanged (the new file headers offset the removed duplication).
+
+## 1a. Engine simplification (issue #9)
+
+Simplified the workflow engine (issue #9) without changing behavior: split the 2,289-line `engine.go` into `lifecycle.go`, `attempt.go`, `result.go`, and `checkpoint.go`; removed dead `attemptInfo` fields and redundant branches; routed the six unrecoverable task failures through one function and the format, verify, and verify_all failures through one handler; and reduced `processAttemptResult` from 169 lines (cyclomatic complexity 49) to 65 lines (23). Behavior is pinned by golden event and state traces in `internal/workflow/testdata/golden`; regenerate them only for a deliberate behavior change (`go test ./internal/workflow -run TestGoldenTraces -update`). Production code grew by about 35 lines (1.5%); the gain is lower per-function complexity and clearer ownership, not size.
 
 ## 2. Current verification gates
 
