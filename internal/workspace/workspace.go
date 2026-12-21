@@ -276,6 +276,36 @@ func (w *Workspace) controlFiles() (ignore map[string]string, nested []string, e
 	return ignore, nested, nil
 }
 
+// RemovePlantedSettings deletes Claude settings that appeared in the workspace
+// (verification code can write them; Git ignore rules can hide them) and returns
+// what it removed. Loading them would run hooks outside provider confinement.
+func (w *Workspace) RemovePlantedSettings() ([]string, error) {
+	candidates := []string{".claude/settings.json", ".claude/settings.local.json"}
+	info, err := os.Lstat(filepath.Join(w.Dir, ".claude"))
+	switch {
+	case os.IsNotExist(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("workspace: inspect .claude: %w", err)
+	case !info.IsDir():
+		candidates = []string{".claude"}
+	}
+	var removed []string
+	for _, rel := range candidates {
+		full := filepath.Join(w.Dir, filepath.FromSlash(rel))
+		if _, err := os.Lstat(full); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("workspace: inspect %s: %w", rel, err)
+		}
+		if err := os.RemoveAll(full); err != nil {
+			return nil, fmt.Errorf("workspace: remove %s: %w", rel, err)
+		}
+		removed = append(removed, rel)
+	}
+	return removed, nil
+}
+
 // NestedRepos lists .git entries below the workspace root.
 func (w *Workspace) NestedRepos() ([]string, error) {
 	_, nested, err := w.controlFiles()

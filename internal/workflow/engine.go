@@ -26,7 +26,7 @@ type WorkflowFailedError struct {
 }
 
 func (e *WorkflowFailedError) Error() string {
-	return fmt.Sprintf("workflow %s failed: %s", e.WorkflowID, e.Reason)
+	return fmt.Sprintf("workflow %s failed: %s", e.WorkflowID, printable(e.Reason))
 }
 
 type RunOptions struct {
@@ -541,8 +541,7 @@ type attemptResult struct {
 	releaseVerify *workspace.Result
 	releaseErr    error
 	ignoreRules   []string // .gitignore files the provider added or changed
-	provider      string
-	model         string
+	planted       []string // Claude settings found before provider launch
 }
 
 type session struct {
@@ -831,10 +830,6 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			revision: s.st.PlanRevision,
 			mutating: task.Spec.Mutating,
 		}
-		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
-		if faultName != "" {
-			info.provider, info.model = "controlled_fault", "controlled_fault"
-		}
 		if task.Spec.Mutating {
 			ignore, err := s.ws.IgnoreRules()
 			if err != nil {
@@ -992,6 +987,14 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		res.fatalErr = err
 		return res
 	}
+	// Last step before launch: everything above may have run workspace code.
+	if res.planted, err = s.ws.RemovePlantedSettings(); err != nil {
+		res.fatalErr = err
+		return res
+	}
+	if len(res.planted) > 0 {
+		return res
+	}
 	resp, perr := s.prov.RunTask(ctx, provider.Request{
 		TaskKey:      spec.Key,
 		Skill:        spec.Skill,
@@ -1004,15 +1007,6 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Mutating:     spec.Mutating,
 		Profile:      info.profile,
 	})
-	if resp.Provider != "" {
-		res.provider = resp.Provider
-	}
-	if resp.Model != "" {
-		res.model = resp.Model
-	}
-	if resp.Profile != "" {
-		res.info.profile = resp.Profile
-	}
 	if spec.Mutating {
 		// Whatever the outcome: new ignore rules would hide files from every gate.
 		if res.ignoreRules, err = s.ws.RemoveNewIgnoreRules(s.st.IgnoreBefore); err != nil {
@@ -1165,18 +1159,6 @@ func (s *session) completeRecovery(task *state.TaskState) {
 
 func (s *session) processAttemptResult(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) error {
 	s.st.IgnoreBefore = nil
-	if res.provider != "" {
-		info.provider = res.provider
-	}
-	if res.model != "" {
-		info.model = res.model
-	}
-	if info.provider != "" {
-		task.Provider = info.provider
-	}
-	if info.model != "" {
-		task.Model = info.model
-	}
 	if res.fatalErr != nil {
 		task.Unrecoverable = true
 		task.Status = state.TaskFailed
@@ -1210,10 +1192,13 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 	if res.canceled {
 		return context.Canceled
 	}
-	if len(res.ignoreRules) > 0 {
+	if len(res.ignoreRules)+len(res.planted) > 0 {
 		var violations []workspace.PolicyViolation
 		for _, p := range res.ignoreRules {
 			violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "added or changed ignore rules"})
+		}
+		for _, p := range res.planted {
+			violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "Claude settings appeared in the workspace"})
 		}
 		return s.policyViolation(ctx, task, info, violations)
 	}

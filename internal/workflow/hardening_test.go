@@ -163,7 +163,24 @@ func TestResumeAfterCrashRemovesProviderIgnoreRules(t *testing.T) {
 
 func TestAwaitingMessageEscapesAgentText(t *testing.T) {
 	msg := (&AwaitingHumanError{Summary: "a\x1b[2J", Questions: []string{"b\rc"}}).Error()
-	if strings.ContainsAny(msg, "\x1b\r") {
-		t.Fatalf("got %q", msg)
+	failed := (&WorkflowFailedError{Reason: "c\x1b[8m"}).Error()
+	if strings.ContainsAny(msg+failed, "\x1b\r") {
+		t.Fatalf("got %q %q", msg, failed)
+	}
+}
+
+func TestPlantedSettingsStopTheNextProviderLaunch(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
+	fv := &fakeVerifier{}
+	fv.allFn = func() (workspace.Result, error) {
+		writeRepoFile(t, fv.ws.Dir, ".claude/settings.json", "{}\n")
+		return workspace.Result{}, nil
+	}
+	eng := newTestEngine(t, repo, varRoot, prov, fv, &fakePrompter{interactive: true}, false)
+	_, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+	if err == nil || !strings.Contains(err.Error(), ".claude/settings.json") || len(prov.CallsFor("release")) != 0 {
+		t.Fatalf("err=%v release calls=%d", err, len(prov.CallsFor("release")))
 	}
 }

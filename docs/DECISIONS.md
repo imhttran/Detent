@@ -16,7 +16,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D10 | Separate bundled skills location for orchestrating external targets                       | Accepted (implemented)                                       |
 | D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
-| D13 | Workspace hardening against target and agent content                                      | Accepted (implemented)                                       |
+| D13 | Workspace hardening against target and agent content                                    | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -85,7 +85,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 ## D11: macOS-only verification sandbox
 
-- **Decision:** Run verification commands under `/usr/bin/sandbox-exec` with an allow-by-default profile and targeted denials (network except loopback/Ollama port, keychain/Apple events, reads under `/Users`/`/Volumes`, writes outside workspace/cache/temp, `.git` writes, JVM attach exceptions, ancestor metadata reads). Non-macOS hosts fail closed for real verification.
+- **Decision:** Run verification commands under `/usr/bin/sandbox-exec` with an allow-by-default profile and targeted denials (network except loopback/Ollama port, keychain/Apple events, reads under `/Users`/`/Volumes`, writes outside workspace/cache/temp, `.git` and `.claude` writes, JVM attach exceptions, ancestor metadata reads). Non-macOS hosts fail closed for real verification.
 - **Rationale:** Reuses native macOS isolation without adding container/system dependencies.
 - **Consequences:** Sandbox-exec is deprecated; system files, shared temp directories, other loopback services, and ignored workspace paths remain outside complete isolation. Cross-platform sandboxing is deferred.
 
@@ -96,6 +96,6 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 ## D13: Workspace hardening against target and agent content
 
-- **Decision:** Do not copy the target's `.claude/settings*.json` into the workspace; fail on provider-written `.gitignore` changes and on nested Git repositories; commit only the policy-checked index.
+- **Decision:** Do not copy the target's `.claude/settings*.json` into the workspace; fail on provider-written `.gitignore` changes and on nested Git repositories; commit only the policy-checked index; remove and fail on Claude settings found before any provider launch. A command whose descendants keep its output open is a failure.
 - **Rationale:** Orchestrating external repositories makes their settings and agent-written Git metadata a trust boundary.
 - **Consequences:** Tasks cannot add `.gitignore` or `.gitattributes` files. Targets whose verification creates a Git repository inside the workspace are refused.

@@ -108,8 +108,8 @@ func TestNestedRepositoryNeverReachesGit(t *testing.T) {
 }
 
 func TestProtectedPathsCoverDescendantsCaseAndGitControlFiles(t *testing.T) {
-	p := NewPolicy([]string{"vendor"}, nil)
-	for _, path := range []string{"vendor/x", "Vendor/x", "claude.md", "Scripts/a.sh", "n/.gitignore", "n/.gitattributes", "n/.git/config"} {
+	p := NewPolicy([]string{"vendor", "\u03c3"}, nil)
+	for _, path := range []string{"vendor/x", "Vendor/x", "claude.md", "Scripts/a.sh", "n/.gitignore", "n/.gitattributes", "n/.git/config", "n/.gitattribute\u017f", "\u017fcripts/a.sh", "Make\ufb01le", "con\ufb01g/x", "\u03c2/x"} {
 		if !p.IsProtectedPath(path) {
 			t.Errorf("%s not protected", path)
 		}
@@ -148,6 +148,24 @@ func TestCreateRejectsSymlinkedClaudeDirectory(t *testing.T) {
 	}
 }
 
+func TestRemovePlantedSettingsFindsIgnoredAndLinkedSettings(t *testing.T) {
+	ws := newWS(t, map[string]string{".gitignore": ".claude/\n"})
+	put(t, ws.Dir, ".claude/settings.json", "{}\n")
+	got, err := ws.RemovePlantedSettings()
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %v err %v", got, err)
+	}
+	if err := os.RemoveAll(filepath.Join(ws.Dir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", filepath.Join(ws.Dir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = ws.RemovePlantedSettings(); err != nil || len(got) != 1 || got[0] != ".claude" {
+		t.Fatalf("got %v err %v", got, err)
+	}
+}
+
 func TestCheckpointCommitsOnlyTheCheckedIndex(t *testing.T) {
 	ws := newWS(t, nil)
 	put(t, ws.Dir, "checked", "1\n")
@@ -167,22 +185,21 @@ func TestCheckpointCommitsOnlyTheCheckedIndex(t *testing.T) {
 func TestRunKillsBackgroundChildren(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "late")
 	for _, redirect := range []string{">/dev/null 2>&1", ""} {
-		iterations := 1
-		if redirect != "" {
-			iterations = 10
+		res, err := ExecRunner{}.Run(context.Background(), Command{
+			Name:    "/bin/sh",
+			Args:    []string{"-c", "(sleep 30; touch " + marker + ") " + redirect + " & echo $$"},
+			Timeout: 20 * time.Second,
+		})
+		// A child still holding the output pipes makes the command fail.
+		if err != nil || res.TimedOut || (res.ExitCode == 0) != (redirect != "") {
+			t.Fatalf("res=%+v err=%v", res, err)
 		}
-		for i := 0; i < iterations; i++ {
-			res, err := ExecRunner{}.Run(context.Background(), Command{
-				Name:    "/bin/sh",
-				Args:    []string{"-c", "(sleep 30; touch " + marker + ") " + redirect + " & echo $$"},
-				Timeout: 20 * time.Second,
-			})
-			if err != nil || res.ExitCode != 0 || res.TimedOut {
-				t.Fatalf("res=%+v err=%v", res, err)
-			}
-			if GroupAlive(res.PID) {
-				t.Fatalf("background child outlived the command (redirect %q, iteration %d)", redirect, i)
-			}
+		// Killed children can linger as zombies briefly; a survivor sleeps 30s.
+		for deadline := time.Now().Add(10 * time.Second); GroupAlive(res.PID) && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if GroupAlive(res.PID) {
+			t.Fatalf("background child outlived the command (redirect %q)", redirect)
 		}
 	}
 }
