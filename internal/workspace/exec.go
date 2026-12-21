@@ -89,6 +89,8 @@ func (r ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Bounds Wait when a detached descendant keeps the output pipes open.
+	cmd.WaitDelay = 5 * time.Second
 	stdout := &capBuffer{max: maxCapture}
 	stderr := &capBuffer{max: maxCapture}
 	cmd.Stdout = stdout
@@ -116,10 +118,13 @@ func (r ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 			killGroup(cmd.Process.Pid, syscall.SIGKILL)
 			waitErr = <-done
 		}
-		killGroup(cmd.Process.Pid, syscall.SIGKILL)
-		waitGroupGone(cmd.Process.Pid, time.Second)
 	}
+	// Background descendants must not outlive the command and edit the
+	// workspace after its checks.
+	killGroupAndWait(cmd.Process.Pid, 5*time.Second)
 	exitCode := 0
+	// exec.ErrWaitDelay (a descendant still held the output pipes) stays a
+	// failure: it may have left the process group and still be running.
 	if waitErr != nil {
 		if ee, ok := waitErr.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()
@@ -145,10 +150,12 @@ func killGroup(pid int, sig syscall.Signal) {
 	_ = syscall.Kill(-pid, sig)
 }
 
-func waitGroupGone(pid int, timeout time.Duration) {
+// killGroupAndWait repeats SIGKILL until the group is empty: one signal can miss
+// a child that was still being forked.
+func killGroupAndWait(pid int, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		err := syscall.Kill(-pid, 0)
+		err := syscall.Kill(-pid, syscall.SIGKILL)
 		if err == syscall.ESRCH {
 			return
 		}
@@ -205,6 +212,8 @@ func SandboxProfile(workspaceDir, cacheDir, tempDir string) string {
 	fmt.Fprintf(&b, "(deny file-write*)\n")
 	fmt.Fprintf(&b, "(allow file-write* (subpath %q) (subpath %q) (subpath %q))\n", profileEsc(ws), profileEsc(cache), profileEsc(temp))
 	fmt.Fprintf(&b, "(deny file-write* (literal %q) (subpath %q))\n", profileEsc(filepath.Join(ws, ".git")), profileEsc(filepath.Join(ws, ".git")))
+	claude := profileEsc(filepath.Join(ws, ".claude"))
+	fmt.Fprintf(&b, "(deny file-write* (literal %q) (subpath %q))\n", claude, claude)
 	fmt.Fprintf(&b, "(allow file-read* file-write* (literal \"/dev/null\"))\n")
 	for _, d := range jvmAttachTempDirs() {
 		fmt.Fprintf(&b, "(allow file-read* file-write* (regex #\"^%s/\\.(java_pid|attach_pid)[0-9]+(\\.tmp)?$\"))\n", regexp.QuoteMeta(d))

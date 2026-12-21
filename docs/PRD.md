@@ -32,13 +32,13 @@ Non-goals:
 
 A target repository provides `detent.json` at its root with strict JSON validation:
 
-- `verification`: required `verify` (per mutating task) and `verify_all` (release gate) argv arrays; optional `format`, `warm` (default `verify_all`), `baseline` (default `verify`), and `infrastructure_patterns`. Commands are executed directly without a shell.
+- `verification`: required `verify` (per mutating task) and `verify_all` (release gate) argv arrays; optional `format`, `warm` (default `verify_all`), `baseline` (default `verify`), and `infrastructure_patterns`. Commands are executed directly without a shell. All run under the verification sandbox except `warm`, which runs unsandboxed on the unmodified workspace before any provider task.
 - `reports`: workspace-relative report paths included in release evidence.
 - `authorized_write_scopes`: required non-empty repository-relative scope list bounding every planned write scope and changed file.
 - `protected_paths`: additional paths protected from agent edits on top of the built-in protected set.
 - `brownfield_paths`: existing paths that trigger optional impact analysis, together with brownfield request wording.
 
-The target repository is the current working directory; runtime state lives in its gitignored `var/`. Detent skills are loaded from the Detent checkout (`DETENT_HOME`, executable ancestors, or current directory), not from the target repository.
+The target repository is the current working directory; runtime state lives in its gitignored `var/`. Detent skills are loaded from the Detent checkout (`DETENT_HOME` or executable ancestors), not from the target repository.
 
 ### FR-3 Providers
 
@@ -57,7 +57,7 @@ The target repository is the current working directory; runtime state lives in i
 ### FR-5 Policy and security
 
 - Workspace creation copies non-ignored files listed by `git ls-files -co --exclude-standard`, preserves modes and symlinks, and keeps the Git directory outside the workspace copy.
-- Changed paths are checked for protected paths, declared write scope, authorized write scope, read-only integrity, and secret-like added lines before verification or execution.
+- Changed paths are checked for protected paths, declared write scope, authorized write scope, read-only integrity, and secret-like added lines before verification or execution. New ignore rules and nested Git repositories fail closed, and only the checked index is committed.
 - The target source fingerprint is checked around workspace creation, during mutating verification, and before `apply`.
 - Provider subprocesses use allowlisted environments; outputs and errors are redacted for secrets and token-shaped values.
 - Verification commands run under `/usr/bin/sandbox-exec` on macOS with a cleared cache-isolated environment, process-group cancellation, timeout, and targeted denials for network, keychain, Apple events, Ollama port, reads under `/Users`/`/Volumes`, and writes outside workspace/cache/temp.
@@ -123,6 +123,6 @@ Package responsibilities:
 - `/usr/bin/sandbox-exec` is macOS-only and deprecated; non-macOS hosts cannot run real verification sandboxing.
 - Workspace copies are not OS security boundaries; provider tool restrictions and preflight are part of the boundary.
 - The sandbox allows by default with targeted denials; system files, shared temp directories, other loopback services, and ignored workspace paths have documented limits.
-- Local state is single-writer and not tamper-evident beyond local files; concurrent workflow resumes are unsupported.
+- Local state is not tamper-evident beyond local files; a per-workflow file lock enforces one writer per host.
 - Target verification commands are trusted operator configuration; a target config can weaken its own verification if the operator configures weak commands.
 - Real-provider execution depends on local CLIs, authentication, and quota; CI and deterministic tests use the mock provider and injected verifiers.

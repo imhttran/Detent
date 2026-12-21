@@ -107,40 +107,31 @@ func repoRoot() (string, error) {
 }
 
 func hasSkills(root string) bool {
-	info, err := os.Stat(filepath.Join(root, ".agents", "skills"))
-	return err == nil && info.IsDir()
+	info, err := os.Stat(filepath.Join(root, ".agents", "skills", "CONTRACT.md"))
+	return err == nil && info.Mode().IsRegular()
 }
 
-// skillsRoot locates the Detent project checkout providing the canonical
-// lifecycle skills. DETENT_HOME takes precedence, then ancestors of the
-// executable, then the current working directory.
-func skillsRoot(root string) (string, error) {
+// skillsRoot locates the Detent checkout providing the canonical lifecycle
+// skills: DETENT_HOME, else ancestors of the executable. The target repository
+// (the working directory) never supplies them implicitly.
+func skillsRoot() (string, error) {
 	if home := strings.TrimSpace(os.Getenv("DETENT_HOME")); home != "" {
 		abs, err := filepath.Abs(home)
 		if err != nil {
 			return "", err
 		}
 		if !hasSkills(abs) {
-			return "", fmt.Errorf("detent: DETENT_HOME %s does not contain .agents/skills", abs)
+			return "", fmt.Errorf("detent: DETENT_HOME %s does not contain .agents/skills/CONTRACT.md", abs)
 		}
 		return abs, nil
 	}
-	var candidates []string
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
 		for i := 0; i < 4; i++ {
-			candidates = append(candidates, dir)
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
+			if hasSkills(dir) {
+				return dir, nil
 			}
-			dir = parent
-		}
-	}
-	candidates = append(candidates, root)
-	for _, candidate := range candidates {
-		if hasSkills(candidate) {
-			return candidate, nil
+			dir = filepath.Dir(dir)
 		}
 	}
 	return "", fmt.Errorf("detent: cannot locate lifecycle skills (.agents/skills); set DETENT_HOME to the Detent project directory")
@@ -170,7 +161,7 @@ func engineFor() (*workflow.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	skills, err := skillsRoot(root)
+	skills, err := skillsRoot()
 	if err != nil {
 		return nil, err
 	}

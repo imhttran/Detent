@@ -128,6 +128,9 @@ func TestCheckpointRollbackAndApply(t *testing.T) {
 	if !strings.Contains(string(diff), "+workspace edit") || !strings.Contains(string(diff), "+new file") {
 		t.Fatalf("diff missing changes: %s", diff)
 	}
+	if err := ws.StageAll(); err != nil {
+		t.Fatal(err)
+	}
 	checkpoint, err := ws.Checkpoint("checkpoint: task")
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +298,9 @@ func TestWorkspaceGitIgnoresTamperedDotGitFile(t *testing.T) {
 	}
 	if _, err := ws.Dirty(); err != nil {
 		t.Fatalf("workspace git must use the explicit git dir, not the workspace .git file: %v", err)
+	}
+	if err := ws.StageAll(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := ws.Checkpoint("checkpoint after tamper"); err != nil {
 		t.Fatalf("checkpoint: %v", err)

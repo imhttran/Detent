@@ -413,6 +413,9 @@ func commitWorkspaceChange(t *testing.T, ws *workspace.Workspace, content string
 	if err := os.WriteFile(filepath.Join(ws.Dir, "README.md"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := ws.StageAll(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ws.Checkpoint("unreviewed change"); err != nil {
 		t.Fatal(err)
 	}
