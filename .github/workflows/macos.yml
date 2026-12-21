@@ -3,7 +3,7 @@ name: macOS verification
 # macOS runners are slow to allocate, so routine pull requests do not use them.
 # Run on demand against any ref (Actions tab, or `gh workflow run macos.yml
 # --ref <branch>`) and automatically for release tags. The routine macOS gate is
-# `make verify-macos` in the pre-push hook; see docs/GIT-WORKFLOW.md.
+# `make verify-macos` in the pre-push hook for non-allowlisted diffs; see docs/GIT-WORKFLOW.md.
 on:
   workflow_dispatch:
   push:

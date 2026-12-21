@@ -379,7 +379,7 @@ make race            # go test -race ./...
 make coverage        # coverage report under build/coverage.out
 make verify          # complete local gate (skills/scripts, format, vet, tests, race, coverage, build)
 make verify-linux    # platform-independent gate used by Ubuntu CI
-make verify-macos    # macOS-only sandbox, workspace, process/TTY, and setup-script checks (run locally before merge)
+make verify-macos    # macOS-only sandbox, workspace, process/TTY, and setup-script checks (run locally before merge outside the pre-push allowlist)
 make install-hooks   # repository-local Git hooks
 make install-skills  # idempotent Claude skill symlinks
 make install-config  # create local .env from .env.example when missing (0600)
@@ -390,8 +390,8 @@ make clean           # remove build outputs; preserve var/
 git diff --check
 ```
 
-- Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify` and, on macOS, `make verify-macos`.
-- GitHub Actions runs `make verify-linux` (the complete platform-independent gate) on Ubuntu for every pull request, without provider credentials. macOS CI (`make verify-macos`) does not run on pull requests; start it on demand with `gh workflow run macos.yml --ref <branch>` (or the Actions tab), and it runs for release tags. Before merging, run `make verify-macos` locally on a Mac against the final pull request head and record the commit SHA in the pull request. See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for the verification split; optimizing workflow steps does not eliminate GitHub-hosted runner allocation delays. Live-provider `make smoke` verification is opt-in and never runs in CI.
+- Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify` and, on macOS, `make verify-macos`. Deletion-only branch pushes skip verification, and pushes whose changed paths are all `.githooks/pre-push` or `scripts/pre-push.test.sh` run shell syntax checks and `make test-scripts` instead; every other push runs the full gates (see [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md)).
+- GitHub Actions runs `make verify-linux` (the complete platform-independent gate) on Ubuntu for every pull request, without provider credentials. macOS CI (`make verify-macos`) does not run on pull requests; start it on demand with `gh workflow run macos.yml --ref <branch>` (or the Actions tab), and it runs for release tags. Before merging, run `make verify-macos` locally on a Mac against the final pull request head and record the commit SHA in the pull request; for an allowlist-only diff (`.githooks/pre-push`, `scripts/pre-push.test.sh`), record the targeted `make test-scripts` result instead. See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for the verification split; optimizing workflow steps does not eliminate GitHub-hosted runner allocation delays. Live-provider `make smoke` verification is opt-in and never runs in CI.
 - Never claim real-provider execution unless it was actually performed; label mock and controlled-fault runs as such.
 
 ## Related documentation

@@ -2,30 +2,102 @@
 # Repository-managed pre-push hook (enable with `make install-hooks`).
 set -eu
 
+cd "$(git rev-parse --show-toplevel)"
+remote=${1-}
+
+is_oid() {
+  case "$1" in
+    ''|*[!0-9a-f]*) return 1 ;;
+  esac
+  case "${#1}" in
+    40|64) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_zero_oid() {
+  is_oid "$1" || return 1
+  case "$1" in
+    *[!0]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Keep this allowlist narrow: paths here must not affect the Go or macOS
+# runtime verification surface and must be covered by make test-scripts.
+allowlisted_path() {
+  case "$1" in
+    .githooks/pre-push|scripts/pre-push.test.sh) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+check_changed_paths() {
+  changed_files=$(git diff --name-only --no-renames "$1" "$2") || return 1
+  [ -n "$changed_files" ] || return 1
+  printf '%s\n' "$changed_files" | {
+    while IFS= read -r changed_path; do
+      allowlisted_path "$changed_path" || exit 1
+    done
+  }
+}
+
 deletion_only=true
+fast_path=true
 seen_ref=false
 
 while read -r local_ref local_oid remote_ref remote_oid extra; do
   seen_ref=true
 
+  if [ -z "$extra" ] && is_zero_oid "$local_oid" && is_oid "$remote_oid"; then
+    case "$local_ref:$remote_ref" in
+      "(delete)":refs/heads/?*)
+        continue
+        ;;
+    esac
+  fi
+
+  deletion_only=false
+
+  if [ "$fast_path" != true ]; then
+    continue
+  fi
+
   case "$local_ref:$remote_ref" in
-    "(delete)":refs/heads/*)
-      case "$local_oid" in
-        ''|*[!0]*) ;;
-        *)
-          case "${#local_oid}" in
-            40|64)
-              if [ -n "$remote_oid" ] && [ -z "$extra" ]; then
-                continue
-              fi
-              ;;
-          esac
-          ;;
-      esac
+    refs/heads/?*:refs/heads/?*) ;;
+    *)
+      fast_path=false
+      continue
       ;;
   esac
 
-  deletion_only=false
+  if [ -n "$extra" ] || ! is_oid "$local_oid" || is_zero_oid "$local_oid" || ! is_oid "$remote_oid"; then
+    fast_path=false
+    continue
+  fi
+
+  if ! git cat-file -e "$local_oid^{commit}" 2>/dev/null; then
+    fast_path=false
+    continue
+  fi
+
+  if is_zero_oid "$remote_oid"; then
+    if [ -z "$remote" ] || ! base=$(git merge-base "$local_oid" "refs/remotes/$remote/HEAD"); then
+      fast_path=false
+      continue
+    fi
+  else
+    if ! git cat-file -e "$remote_oid^{commit}" 2>/dev/null ||
+       ! git merge-base --is-ancestor "$remote_oid" "$local_oid"; then
+      fast_path=false
+      continue
+    fi
+    base=$remote_oid
+  fi
+
+  if ! check_changed_paths "$base" "$local_oid"; then
+    fast_path=false
+  fi
 done
 
 if [ "$seen_ref" = true ] && [ "$deletion_only" = true ]; then
@@ -33,7 +105,13 @@ if [ "$seen_ref" = true ] && [ "$deletion_only" = true ]; then
   exit 0
 fi
 
-cd "$(git rev-parse --show-toplevel)"
+if [ "$seen_ref" = true ] && [ "$fast_path" = true ]; then
+  echo "Allowlisted hook files only; running shell syntax checks and script tests."
+  sh -n .githooks/pre-push
+  sh -n scripts/pre-push.test.sh
+  exec make test-scripts
+fi
+
 make verify
 
 if [ "$(uname -s)" = Darwin ]; then
