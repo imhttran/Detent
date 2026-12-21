@@ -111,7 +111,9 @@ var asciiFolds = strings.NewReplacer(
 
 // ponytail: no Unicode normalization; non-ASCII configured entries match only in
 // the composition they were written in (x/text would close that).
-func foldPath(p string) string { return strings.ToLower(asciiFolds.Replace(p)) }
+func samePath(a, b string) bool {
+	return strings.EqualFold(asciiFolds.Replace(a), asciiFolds.Replace(b))
+}
 
 // IsProtectedPath matches each protected entry and everything below it,
 // ignoring case (macOS filesystems are case-insensitive). Git control files are
@@ -120,15 +122,15 @@ func (p Policy) IsProtectedPath(entry string) bool {
 	segments := strings.Split(path.Clean(strings.TrimPrefix(entry, "./")), "/")
 	for _, segment := range segments {
 		for _, control := range []string{".git", ".gitignore", ".gitattributes"} {
-			if foldPath(segment) == control {
+			if samePath(segment, control) {
 				return true
 			}
 		}
 	}
 	for _, raw := range p.effectiveProtected() {
-		base := foldPath(path.Clean(raw))
+		base := path.Clean(raw)
 		n := strings.Count(base, "/") + 1
-		if len(segments) >= n && foldPath(strings.Join(segments[:n], "/")) == base {
+		if len(segments) >= n && samePath(strings.Join(segments[:n], "/"), base) {
 			return true
 		}
 	}
