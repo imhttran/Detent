@@ -1,13 +1,41 @@
 #!/bin/sh
 # Repository-managed pre-push hook (enable with `make install-hooks`).
-#
-# Language-specific verification lives in the Makefile so this hook stays
-# language-independent. On macOS the macOS-only checks (sandbox-exec, Darwin
-# process/TTY behavior) run as well: CI does not run them on every pull request.
 set -eu
+
+deletion_only=true
+seen_ref=false
+
+while read -r local_ref local_oid remote_ref remote_oid extra; do
+  seen_ref=true
+
+  case "$local_ref:$remote_ref" in
+    "(delete)":refs/heads/*)
+      case "$local_oid" in
+        ''|*[!0]*) ;;
+        *)
+          case "${#local_oid}" in
+            40|64)
+              if [ -n "$remote_oid" ] && [ -z "$extra" ]; then
+                continue
+              fi
+              ;;
+          esac
+          ;;
+      esac
+      ;;
+  esac
+
+  deletion_only=false
+done
+
+if [ "$seen_ref" = true ] && [ "$deletion_only" = true ]; then
+  echo "Branch deletion only; verification not required."
+  exit 0
+fi
 
 cd "$(git rev-parse --show-toplevel)"
 make verify
+
 if [ "$(uname -s)" = Darwin ]; then
   exec make verify-macos
 fi
