@@ -44,7 +44,9 @@ jobs:
   verify-macos:
     name: Verify Go module (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 15
+    # Includes GitHub-hosted runner allocation wait; keep room for queued
+    # macOS jobs while still bounding a hung verification.
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
