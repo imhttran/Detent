@@ -121,8 +121,7 @@ func (r ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 	}
 	// Background descendants must not outlive the command and edit the
 	// workspace after its checks.
-	killGroup(cmd.Process.Pid, syscall.SIGKILL)
-	waitGroupGone(cmd.Process.Pid, time.Second)
+	killGroupAndWait(cmd.Process.Pid, 5*time.Second)
 	exitCode := 0
 	// exec.ErrWaitDelay (a descendant still held the output pipes) stays a
 	// failure: it may have left the process group and still be running.
@@ -151,10 +150,12 @@ func killGroup(pid int, sig syscall.Signal) {
 	_ = syscall.Kill(-pid, sig)
 }
 
-func waitGroupGone(pid int, timeout time.Duration) {
+// killGroupAndWait repeats SIGKILL until the group is empty: one signal can miss
+// a child that was still being forked.
+func killGroupAndWait(pid int, timeout time.Duration) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		err := syscall.Kill(-pid, 0)
+		err := syscall.Kill(-pid, syscall.SIGKILL)
 		if err == syscall.ESRCH {
 			return
 		}
