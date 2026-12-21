@@ -1,0 +1,94 @@
+# Decisions
+
+Architectural and policy decisions for Detent. Requirements and architecture are in [PRD](PRD.md); plan and roadmap are in [PLAN](PLAN.md).
+
+| ID  | Decision                                                                                  | Status                                                       |
+| --- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| D1  | Single Go standard-library CLI (`github.com/imhttran/Detent`, executable `detent`)        | Accepted (implemented)                                       |
+| D2  | Target-agnostic `detent.json` configuration for external repositories                     | Accepted (implemented)                                       |
+| D3  | Local JSON state, JSONL event log, hashed artifacts, event-derived metrics                | Accepted (implemented)                                       |
+| D4  | CLI human approval and clarification checkpoints with per-checkpoint operator token       | Accepted (implemented; clarifications partially interactive) |
+| D5  | Isolated Git-backed workspace copy for checkpoints, rollback, and approved apply          | Accepted (implemented)                                       |
+| D6  | Claude Code one-shot `-p` primary/fallback profiles and deterministic mock                | Accepted (implemented)                                       |
+| D7  | Engine-owned deterministic verification and policy gates using configured argv commands   | Accepted (implemented)                                       |
+| D8  | Bounded retries, eligible fallback, rollback, safe stop/resume, and controlled replanning | Accepted (implemented)                                       |
+| D9  | Canonical lifecycle skills; EGM external and optional                                     | Accepted (implemented)                                       |
+| D10 | Separate bundled skills location for orchestrating external targets                       | Accepted (implemented)                                       |
+| D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
+| D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
+
+## D1: Single Go standard-library CLI
+
+- **Context:** Detent needs deterministic orchestration with state, dependency graphs, gates, approvals, policy, audit, metrics, and recovery without unnecessary operational surface.
+- **Decision:** Implement one cohesive Go executable using the standard library, organized into small internal packages (`config`, `workflow`, `provider`, `state`, `workspace`, `skill`). Operator interaction is CLI-based. No HTTP API, dashboard, framework, broker, database, or plugin system is implemented.
+- **Rationale:** The standard library covers processes, contexts, JSON, files, and testing; a single CLI minimizes operational requirements and dependencies.
+- **Consequences:** No third-party Go dependencies or `go.sum`. Abstractions are introduced only where they provide measurable value such as deterministic testing or provider substitution.
+
+## D2: Target-agnostic `detent.json` configuration
+
+- **Context:** A reusable orchestrator must not embed target business logic, hardcoded build commands, target report paths, or monorepo-specific scopes.
+- **Decision:** The target repository root provides strict JSON `detent.json` with `verification` argv commands (`verify`, `verify_all`, optional `format`, `warm`, `baseline`, `infrastructure_patterns`), `reports`, required `authorized_write_scopes`, optional extra `protected_paths`, and `brownfield_paths`. Commands are executed directly without a shell. Built-in protected paths always protect VCS/agent/hook/script/config/state paths and core project files; target-specific protection is additive. The target repository is the current working directory and runtime state lives under its `var/`.
+- **Rationale:** Explicit argv configuration preserves deny-by-default execution and avoids shell injection while allowing Detent to orchestrate arbitrary repositories.
+- **Consequences:** Weak target verification commands can weaken target outcomes; configuration is operator-trusted. Changing verification commands no longer requires an engine code change.
+
+## D3: Local JSON state, JSONL events, and event-derived metrics
+
+- **Context:** Safe stop/resume, lineage, auditability, and reliability metrics require durable local records without infrastructure.
+- **Decision:** Store one workflow directory under gitignored `var/workflows/<id>/` with atomic `state.json`, append-only `events.jsonl` (sequence, timestamp, actor, workflow/task identity, type, outcome, origin, detail), hashed artifacts, and redacted provider outputs. Compute metrics from events rather than a separate reporting subsystem.
+- **Rationale:** Files and JSON/JSONL are sufficient for a local prototype and avoid databases, queues, and event-sourcing frameworks.
+- **Consequences:** Single-writer local audit only; not WORM, RBAC, or distributed storage. Concurrent resumes are unsupported.
+
+## D4: CLI approval and clarification checkpoints
+
+- **Context:** Human oversight and blocking ambiguity handling are required while agents must not bypass governance.
+- **Decision:** Design, task graph, high-impact task diff/artifact, and release readiness always require approval bound to workflow id, plan revision, checkpoint kind, subject hash, and task where present. TTY prompts are the default. Noninteractive `approve`/`reject` use a per-checkpoint `crypto/rand` token stored only in engine state outside the workspace and never exposed to provider prompts/environments. Rejection reruns the producing task within its budget; stale/duplicate/unauthorized decisions are rejected. `open_questions` creates a clarification checkpoint with at most two rounds; answers currently require a TTY. Out-of-scope edits are policy violations, not approval candidates.
+- **Rationale:** A local terminal plus an operator token gives a simple reliable oversight boundary without adding an approval service or widening worker capabilities.
+- **Consequences:** A human is needed at a terminal for clarifications or token-based approval flows. Local state is single-writer local audit, not enterprise authorization.
+
+## D5: Git-backed workspace copy and approved apply
+
+- **Decision:** Create `var/workspaces/<id>` by copying files listed by `git ls-files -co --exclude-standard` (skipping deleted files, preserving modes and symlinks), keeping the Git directory at `var/workspaces/<id>.git`, and running engine Git commands with hooks disabled. Commit a baseline and per-task checkpoints; compute diffs and rollbacks there. After release approval, `apply` verifies the source fingerprint and applies the baseline-to-HEAD diff to the target with `git apply` without committing.
+- **Rationale:** Copy plus local Git preserves uncommitted user changes and avoids worktree registration complexity.
+- **Consequences:** Workspace copies are not OS security boundaries; rollback discards uncommitted workspace changes since the last checkpoint by design.
+
+## D6: Provider execution: Claude Code primary, Ollama fallback, deterministic mock
+
+- **Decision:** Use one noninteractive Claude Code `-p` invocation path per approved task with strict JSON schema output, restricted tools, no shell/MCP, allowlisted environment, and redacted output. Primary uses `claude --model sonnet` with native subscription login and no API key; fallback uses `ollama launch claude --model deepseek-v4.1-flash:1214-cloud --yes -- <same flags>` in isolated temporary HOME/Claude configuration; the mock provider serves deterministic tests and dry runs. Preflight is fail-closed and keyed by profile, CLI version, model, arguments, and sandbox digest.
+- **Rationale:** Reuses Claude Code's native reasoning and file tools while keeping Detent a deterministic control plane without a custom LLM loop.
+- **Consequences:** Real runs require local CLIs and authentication and are macOS-only for sandboxed verification. Mock/controlled runs are always labeled; `DETENT_*` environment variables are canonical with legacy `ORCHESTRATOR_*` fallback.
+
+## D7: Engine-owned verification and policy gates
+
+- **Decision:** Detent owns entry/exit gates: dependency completion, plan validation, strict result validation, status rules, read-only integrity, write-scope/authorized-scope/protected-path/secret checks, source fingerprint checks, approvals, review status, and release readiness. Verification runs configured argv commands under sandbox-exec with a cleared environment, timeout, and process-group cancellation. Infrastructure failures are runner errors or configured output patterns and fail without retry/fallback.
+- **Rationale:** Deterministic gates are auditable and keep agents from selecting or bypassing commands.
+- **Consequences:** Real verification requires macOS and the target's configured toolchain. A sandbox/profile failure stops work and returns to the operator.
+
+## D8: Bounded retry, fallback, rollback, stop/resume, and replanning
+
+- **Decision:** Attempt budgets are per task per plan revision (1–3, default 2). Verification/invalid-output/result failures retry primary only; policy failures fail immediately; one fallback attempt follows exhausted primary attempts only for timeout/unavailable when enabled. Mutating failures restore checkpoints. `SIGINT`/`SIGTERM` stops process groups, restores in-flight checkpoints and budgets, and allows resume. Failed workflows reopen only with remaining budget and recoverable tasks. Review `CHANGES_REQUIRED` or changed upstream artifact digests trigger at most one replan with fresh approval.
+- **Rationale:** Simple deterministic rules cover recovery and governance without a workflow DSL or distributed state machine.
+- **Consequences:** Replanning repeats work and needs fresh approvals; unrecovered failures remain failed.
+
+## D9: Canonical skills and optional external review
+
+- **Decision:** Keep eight canonical lifecycle skills in `.agents/skills/` with a shared `CONTRACT.md`; `.claude/skills/<name>` are relative symlinks; `AGENTS.md` is authoritative and `CLAUDE.md` imports it. EGM or another external reviewer is optional, read-only independent review and not a runtime dependency.
+- **Rationale:** One canonical location avoids duplicated skill content and works for Claude Code, Ollama-backed Claude Code, and AGENTS.md-compatible agents.
+- **Consequences:** Skill validation is part of `make verify`; same-context review is never labeled independent.
+
+## D10: Bundled skills location and `DETENT_HOME`
+
+- **Context:** When Detent orchestrates an external repository, the target repository may not contain Detent's lifecycle skills or `.claude/skills` symlinks.
+- **Decision:** Load and validate skills from a separate skills root: `DETENT_HOME` when set, otherwise executable ancestors, otherwise the current working directory. `Engine.SkillsRoot` defaults to `RepoRoot` only for direct unit-test construction. Prompts embed canonical skill content directly.
+- **Rationale:** Keeps target repositories free of Detent internals while making the built binary usable from any target directory.
+- **Consequences:** Running an installed binary outside this checkout needs `DETENT_HOME` (or an adjacent `.agents/skills`) and fails with actionable guidance when not found.
+
+## D11: macOS-only verification sandbox
+
+- **Decision:** Run verification commands under `/usr/bin/sandbox-exec` with an allow-by-default profile and targeted denials (network except loopback/Ollama port, keychain/Apple events, reads under `/Users`/`/Volumes`, writes outside workspace/cache/temp, `.git` writes, JVM attach exceptions, ancestor metadata reads). Non-macOS hosts fail closed for real verification.
+- **Rationale:** Reuses native macOS isolation without adding container/system dependencies.
+- **Consequences:** Sandbox-exec is deprecated; system files, shared temp directories, other loopback services, and ignored workspace paths remain outside complete isolation. Cross-platform sandboxing is deferred.
+
+## D12: Deferred enhancements
+
+- **Decision:** Simplified engine architecture, configurable approval policies, quota-aware fallback, selective replanning, human-readable workflow names, GitHub Issues/PR integration, improved one-shot execution, noninteractive clarification, workflow visualization, advanced metrics/provider comparison, cross-platform sandboxing, HTTP API/dashboard, distributed execution, and adaptive model routing are deferred roadmap items and are not implemented by the standalone migration.
+- **Consequences:** They require explicit authorization and design decisions before implementation; backlog management is handled separately.
