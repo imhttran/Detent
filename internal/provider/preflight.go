@@ -27,6 +27,7 @@ type Check struct {
 type Record struct {
 	Key                string    `json:"key"`
 	Profile            string    `json:"profile"`
+	Provider           string    `json:"provider"`
 	Passed             bool      `json:"passed"`
 	ClaudeVersion      string    `json:"claude_version"`
 	Model              string    `json:"model"`
@@ -47,20 +48,24 @@ func PreflightPath(varRoot string) string {
 }
 
 func PreflightKey(cfg Config, profile, version, sandboxDigest string) string {
+	cfg = cfg.WithDefaults()
+	binding, _ := cfg.Binding(profile)
 	payload := struct {
-		Profile string   `json:"profile"`
-		Version string   `json:"claude_version"`
-		Model   string   `json:"model"`
-		ArgsR   []string `json:"args_read"`
-		ArgsW   []string `json:"args_write"`
-		Sandbox string   `json:"sandbox_profile"`
+		Profile  string   `json:"profile"`
+		Provider string   `json:"provider"`
+		Version  string   `json:"claude_version"`
+		Model    string   `json:"model"`
+		ArgsR    []string `json:"args_read"`
+		ArgsW    []string `json:"args_write"`
+		Sandbox  string   `json:"sandbox_profile"`
 	}{
-		Profile: profile,
-		Version: version,
-		Model:   modelFor(cfg, profile),
-		ArgsR:   ArgsTemplate(cfg, profile, false),
-		ArgsW:   ArgsTemplate(cfg, profile, true),
-		Sandbox: sandboxDigest,
+		Profile:  profile,
+		Provider: binding.Provider,
+		Version:  version,
+		Model:    binding.Model,
+		ArgsR:    ArgsTemplate(cfg, profile, false),
+		ArgsW:    ArgsTemplate(cfg, profile, true),
+		Sandbox:  sandboxDigest,
 	}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
@@ -131,39 +136,72 @@ func SavePreflight(varRoot string, rec Record) error {
 
 // ClaudeVersion runs the Claude CLI --version with a minimal environment.
 func ClaudeVersion(ctx context.Context, runner workspace.Runner, cfg Config) (string, error) {
+	cfg = cfg.WithDefaults()
 	bin, err := resolveBin(cfg.ClaudeBin)
 	if err != nil {
 		return "", fmt.Errorf("preflight: find %s: %w", cfg.ClaudeBin, err)
 	}
+	return runVersion(ctx, runner, bin, claudeEnv(), "claude")
+}
+
+// OllamaVersion runs the Ollama CLI --version with a minimal environment.
+func OllamaVersion(ctx context.Context, runner workspace.Runner, cfg Config) (string, error) {
+	cfg = cfg.WithDefaults()
+	bin, err := resolveBin(cfg.OllamaBin)
+	if err != nil {
+		return "", fmt.Errorf("preflight: find %s: %w", cfg.OllamaBin, err)
+	}
+	return runVersion(ctx, runner, bin, claudeEnv(), "ollama")
+}
+
+func runVersion(ctx context.Context, runner workspace.Runner, bin string, env []string, name string) (string, error) {
 	if runner == nil {
 		runner = workspace.ExecRunner{}
 	}
 	res, err := runner.Run(ctx, workspace.Command{
 		Name:    bin,
 		Args:    []string{"--version"},
-		Env:     primaryEnv(),
+		Env:     env,
 		Timeout: 30 * time.Second,
 	})
 	if err != nil {
 		return "", err
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("preflight: claude --version exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return "", fmt.Errorf("preflight: %s --version exited %d: %s", name, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	v := strings.TrimSpace(res.Stdout)
 	if v == "" {
 		v = strings.TrimSpace(res.Stderr)
 	}
 	if v == "" {
-		return "", fmt.Errorf("preflight: claude --version returned no version")
+		return "", fmt.Errorf("preflight: %s --version returned no version", name)
 	}
 	return v, nil
 }
 
+// ProviderVersion returns the CLI version for the provider bound to profile.
+func ProviderVersion(ctx context.Context, runner workspace.Runner, cfg Config, profile string) (string, error) {
+	cfg = cfg.WithDefaults()
+	binding, err := cfg.Binding(profile)
+	if err != nil {
+		return "", err
+	}
+	if binding.Provider == ProviderOllama {
+		return OllamaVersion(ctx, runner, cfg)
+	}
+	return ClaudeVersion(ctx, runner, cfg)
+}
+
 // RequirePreflight fails closed when no current passing primary preflight
-// record exists; fallback is enabled only with its own current passing record.
+// record exists; fallback is enabled only when configured, its provider CLI is
+// available, and its own current passing record exists.
 func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) (fallbackEnabled bool, err error) {
-	version, err := ClaudeVersion(ctx, runner, cfg)
+	cfg = cfg.WithDefaults()
+	if err := cfg.Validate(); err != nil {
+		return false, err
+	}
+	version, err := ProviderVersion(ctx, runner, cfg, ProfilePrimary)
 	if err != nil {
 		return false, err
 	}
@@ -180,9 +218,16 @@ func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) 
 		}
 	}
 	if !primaryOK {
-		return false, fmt.Errorf("preflight: current passing primary record not found (version/model/args/sandbox changed or preflight not run); run `detent preflight` before real provider execution")
+		return false, fmt.Errorf("preflight: current passing primary record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution")
 	}
-	fallbackKey := PreflightKey(cfg, ProfileFallback, version, digest)
+	if !cfg.FallbackEnabled {
+		return false, nil
+	}
+	fallbackVersion, err := ProviderVersion(ctx, runner, cfg, ProfileFallback)
+	if err != nil {
+		return false, nil
+	}
+	fallbackKey := PreflightKey(cfg, ProfileFallback, fallbackVersion, digest)
 	for _, r := range f.Records {
 		if r.Profile == ProfileFallback && r.Key == fallbackKey && r.Passed {
 			fallbackEnabled = true
@@ -191,22 +236,47 @@ func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) 
 	return fallbackEnabled, nil
 }
 
-// RunPreflight executes all D7 preflight checks for primary and fallback and
+// RunPreflight executes all D7 preflight checks for the configured roles and
 // stores their records under var/preflight.json.
 func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (PreflightFile, error) {
 	if runner == nil {
 		runner = workspace.ExecRunner{}
 	}
-	version, err := ClaudeVersion(ctx, runner, cfg)
-	if err != nil {
+	cfg = cfg.WithDefaults()
+	if err := cfg.Validate(); err != nil {
 		return PreflightFile{}, err
 	}
 	digest := workspace.SandboxProfileDigest()
 	var file PreflightFile
 	file.Version = 1
 	var primaryRecord Record
-	for _, profile := range []string{ProfilePrimary, ProfileFallback} {
-		rec := runPreflightProfile(ctx, runner, cfg, profile, version, digest)
+	profiles := []string{ProfilePrimary}
+	if cfg.FallbackEnabled {
+		profiles = append(profiles, ProfileFallback)
+	}
+	for _, profile := range profiles {
+		var rec Record
+		version, verr := ProviderVersion(ctx, runner, cfg, profile)
+		if verr != nil {
+			binding, _ := cfg.Binding(profile)
+			rec = Record{
+				Key:                PreflightKey(cfg, profile, "", digest),
+				Profile:            profile,
+				Provider:           binding.Provider,
+				ClaudeVersion:      "",
+				Model:              binding.Model,
+				ArgsRead:           ArgsTemplate(cfg, profile, false),
+				ArgsWrite:          ArgsTemplate(cfg, profile, true),
+				SandboxProfileHash: digest,
+				Checks:             []Check{{Name: "claude_version", Passed: false, Detail: verr.Error()}},
+				CheckedAt:          time.Now().UTC(),
+			}
+			if profile == ProfilePrimary {
+				return file, fmt.Errorf("preflight: primary provider version check failed: %w", verr)
+			}
+		} else {
+			rec = runPreflightProfile(ctx, runner, cfg, profile, version, digest)
+		}
 		file.Records = append(file.Records, rec)
 		if err := SavePreflight(cfg.VarRoot, rec); err != nil {
 			return file, err
@@ -222,11 +292,13 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 }
 
 func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Config, profile, version, digest string) Record {
+	binding, _ := cfg.Binding(profile)
 	rec := Record{
 		Key:                PreflightKey(cfg, profile, version, digest),
 		Profile:            profile,
+		Provider:           binding.Provider,
 		ClaudeVersion:      version,
-		Model:              modelFor(cfg, profile),
+		Model:              binding.Model,
 		ArgsRead:           ArgsTemplate(cfg, profile, false),
 		ArgsWrite:          ArgsTemplate(cfg, profile, true),
 		SandboxProfileHash: digest,

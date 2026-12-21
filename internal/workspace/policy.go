@@ -102,19 +102,20 @@ func (p Policy) ProtectedPaths() []string {
 	return append([]string{}, out...)
 }
 
+// IsProtectedPath matches each protected entry and everything below it,
+// ignoring case (macOS filesystems are case-insensitive). Git control files are
+// protected at any depth.
 func (p Policy) IsProtectedPath(entry string) bool {
-	clean := path.Clean(strings.TrimPrefix(entry, "./"))
-	for _, raw := range p.effectiveProtected() {
-		trimmed := strings.TrimPrefix(raw, "./")
-		isPrefix := strings.HasSuffix(trimmed, "/")
-		base := strings.TrimSuffix(trimmed, "/")
-		if isPrefix {
-			if clean == base || strings.HasPrefix(clean, base+"/") {
-				return true
-			}
-			continue
+	clean := strings.ToLower(path.Clean(strings.TrimPrefix(entry, "./")))
+	for _, segment := range strings.Split(clean, "/") {
+		switch segment {
+		case ".git", ".gitignore", ".gitattributes":
+			return true
 		}
-		if clean == path.Clean(trimmed) {
+	}
+	for _, raw := range p.effectiveProtected() {
+		base := strings.ToLower(path.Clean(raw))
+		if clean == base || strings.HasPrefix(clean, base+"/") {
 			return true
 		}
 	}
@@ -281,18 +282,20 @@ func SecretFindings(diff []byte) []string {
 	var out []string
 	file := ""
 	newLine := 0
+	inHunk := false // inside a hunk, "+++ x" is added content, not a header
 	for _, line := range strings.Split(string(diff), "\n") {
 		switch {
-		case strings.HasPrefix(line, "+++ b/"):
-			file = strings.TrimPrefix(line, "+++ b/")
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk = false
 			continue
-		case strings.HasPrefix(line, "+++ "):
-			file = strings.TrimPrefix(line, "+++ ")
+		case !inHunk && strings.HasPrefix(line, "+++ "):
+			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
 			continue
 		case strings.HasPrefix(line, "@@"):
+			inHunk = true
 			newLine = 0
 			continue
-		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+		case strings.HasPrefix(line, "+"):
 			newLine++
 			content := strings.TrimPrefix(line, "+")
 			for _, p := range secretPatterns {

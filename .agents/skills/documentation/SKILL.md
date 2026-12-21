@@ -5,7 +5,7 @@ description: Update user, API, schema, architecture, setup, and testing document
 
 # Documentation Skill
 
-- Responsibilities: update the existing authoritative documents (`README.md`, `docs/PRD.md`, `docs/PLAN.md`, `docs/DECISIONS.md`, target configuration documentation, API/schema definitions) as the task requires; keep instructions accurate for the target repository and its configured verification commands.
+- Responsibilities: update the existing authoritative documents of the target repository (README, design and decision documents, configuration documentation, API/schema definitions) as the task requires; keep instructions accurate for the target repository and its configured verification commands.
 - Do not create separate PRDs, plans, architecture documents, traceability matrices, or task-specific evidence documents.
 - Inputs: requirements, architecture, implementation artifacts, tests, review findings, and existing docs.
 - Outputs: documentation/API/schema changes in the declared write scope and a structured JSON summary of updates.

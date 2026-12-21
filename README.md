@@ -143,13 +143,14 @@ Run Detent from the target repository root (the directory containing the target 
 }
 ```
 
-- **Commands are argv arrays**, executed directly without a shell and under the verification sandbox with a cleared, cache-isolated environment. `verification.verify` (per mutating task) and `verification.verify_all` (release gate) are required. `format` is optional; `warm` defaults to `verify_all`; `baseline` defaults to `verify`. A relative executable containing `/` is resolved inside the workspace.
+- **Commands are argv arrays**, executed directly without a shell with a cleared, cache-isolated environment. `format`, `baseline`, `verify`, and `verify_all` run under the verification sandbox. **`warm` runs outside the sandbox**, with host filesystem and network access, on the unmodified workspace before any agent runs; because it defaults to `verify_all`, set `warm` to a narrow dependency-fetch command if that is not acceptable. `verification.verify` (per mutating task) and `verification.verify_all` (release gate) are required. `format` is optional; `warm` defaults to `verify_all`; `baseline` defaults to `verify`. A relative executable containing `/` is resolved inside the workspace.
 - **`authorized_write_scopes`** is required and non-empty. Planned mutating-task write scopes must be contained within a configured scope, and policy checks reject changed files outside them.
-- **`protected_paths`** adds to the built-in protected paths. Built-ins always include `.git/`, `.github/`, `.githooks/`, `.agents/`, `.claude/`, `scripts/`, `config/`, `var/`, `.detent/`, `Makefile`, `detent.json`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.editorconfig`, and `.gitattributes`.
+- **`protected_paths`** adds to the built-in protected paths. Each entry covers itself and everything below it, matched without regard to case. `.git`, `.gitignore`, and `.gitattributes` are protected at any depth. Built-ins always include `.git/`, `.github/`, `.githooks/`, `.agents/`, `.claude/`, `scripts/`, `config/`, `var/`, `.detent/`, `Makefile`, `detent.json`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.editorconfig`, and `.gitattributes`.
 - **`reports`** lists workspace-relative report paths shown in the release prompt. **`brownfield_paths`** lists existing paths that trigger optional impact analysis, together with requests mentioning "brownfield" or "existing codebase".
+- The target directory must be the top level of its Git repository and must gitignore `var/`.
 - Strict JSON is enforced: unknown fields, trailing data, empty commands, escaping paths, and missing required fields are rejected before any task runs.
 
-Skills are loaded from the Detent checkout, not from the target repository. Detent finds `.agents/skills` via `DETENT_HOME` (recommended when running a built binary outside this repository), then ancestors of the executable, then the current working directory. Keep `DETENT_HOME` pointing at this repository when orchestrating external projects.
+Skills are loaded from the Detent checkout, not from the target repository. Detent finds `.agents/skills` via `DETENT_HOME` (recommended when running a built binary outside this repository), then ancestors of the executable. The target repository (the working directory) never supplies them implicitly. Keep `DETENT_HOME` pointing at this repository when orchestrating external projects.
 
 ## Provider configuration
 
@@ -313,10 +314,11 @@ Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-
 ## Security boundaries
 
 - **Workspace isolation:** `workspace.Create` copies files listed by `git ls-files -co --exclude-standard` (skipping deleted files, preserving modes and symlinks) to `var/workspaces/<id>` and keeps the Git directory at `var/workspaces/<id>.git`. Ignored files are not copied. This isolates edits from the target working tree but is **not an OS security boundary**.
-- **Policy gates:** changed paths are checked against built-in and configured protected paths, declared write scopes, operator-authorized write scopes, read-only integrity, and secret-like added lines before agent-written code is executed. The target source fingerprint is checked before/after workspace creation, after mutating verification, and before `apply`.
-- **Provider confinement:** Claude Code runs with no shell, no MCP servers, restricted tools, `--setting-sources project`, strict JSON schema output, and an allowlisted environment. Preflight proves read/write canaries outside the workspace are denied and tools/hooks/MCP match the restriction. A failed or stale preflight fails closed.
+- **Policy gates:** changed paths are checked against built-in and configured protected paths, declared write scopes, operator-authorized write scopes, read-only integrity, and secret-like added lines (scanned as text, including binary-looking files) before agent-written code is executed. A provider that adds or changes a `.gitignore`, or a nested Git repository appearing in the workspace, is a policy failure. Only the checked index is committed, and command process groups are killed when the command ends. The target source fingerprint is checked before/after workspace creation, after mutating verification, and before `apply`.
+- **Provider confinement:** `.claude/settings.json` and `.claude/settings.local.json` from the target are not copied into the workspace (a `.claude` that is a file or symlink is refused), so target-committed hooks and permission grants do not load. Claude Code runs with no shell, no MCP servers, restricted tools, `--setting-sources project`, strict JSON schema output, and an allowlisted environment. Preflight proves read/write canaries outside the workspace are denied and tools/hooks/MCP match the restriction. A failed or stale preflight fails closed.
+- **Unsandboxed step:** the `warm` command runs target repository code outside the sandbox (see target configuration).
 - **Verification sandbox:** configured verification commands run under `/usr/bin/sandbox-exec` with a cleared, cache-isolated environment, timeout, and process-group kill. The profile allows by default with targeted denials: external network (loopback allowed), Ollama port `localhost:11434`, Apple events, keychain/security services, reads under `/Users` and `/Volumes` except workspace/cache/temp, writes outside workspace/cache/temp (with `/dev/null` and JVM attach files allowed), `.git` writes, and metadata reads limited to literal ancestor directories for tool canonicalization. macOS `sandbox-exec` is deprecated; system files and shared temporary directories remain readable, other loopback services remain reachable, the workflow cache is writable by generated code, writes to ignored paths do not appear in the diff, and code applied to the target repository runs unsandboxed like any other repository code.
-- **Approval boundary:** worker agents have no approval channel; approval decisions require a TTY prompt or the operator-side pending token. Workers cannot run commands or read engine state outside the workspace under the confinement proven by preflight. The token is not a substitute for OS RBAC; local state is single-writer local audit.
+- **Approval boundary:** worker agents have no approval channel; approval decisions require a TTY prompt or the operator-side pending token. Workers cannot run commands or read engine state outside the workspace under the confinement proven by preflight. The token is not a substitute for OS RBAC. `resume`, `approve`/`reject`, and `apply` take a per-workflow file lock, so a second process is refused.
 - **Out of scope:** no authentication, network exposure, external services, Docker/Kubernetes, queues, vector databases, dashboards, enterprise RBAC/SSO, or persistence beyond local files is implemented.
 
 ## Known limitations
@@ -324,7 +326,9 @@ Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-
 - Real verification sandboxing is macOS-only (`/usr/bin/sandbox-exec` is deprecated by Apple); non-macOS hosts can run deterministic unit tests and mock engine tests with injected verifiers, but real CLI verification fails closed.
 - Clarification answers require a TTY; only approvals have a noninteractive operator command.
 - Target verification commands and scopes are operator-trusted configuration; there is no custom policy language, per-command allowlist beyond the configured argv arrays, or network policy beyond the macOS sandbox profile.
-- The workflow state store is single-writer local JSON/JSONL; concurrent resumes and distributed execution are unsupported.
+- The workflow state store is local JSON/JSONL with a per-host file lock per workflow; distributed execution is unsupported.
+- A replan keeps the already approved design, even when requirements changed; only the task plan is re-approved.
+- A failure from a provider permission denial or authentication error can be resumed by the operator while attempt budget remains; engine policy violations cannot.
 - Real provider execution requires local provider CLIs and existing authentication; CI does not require Claude or Ollama credentials, and provider quota is never consumed unless the operator explicitly runs real providers or `make smoke`.
 - `apply` never commits or stages target changes and refuses if the source repository changed since workflow start.
 - The verification sandbox is not complete OS isolation; see the security boundaries above.
@@ -351,7 +355,7 @@ git diff --check
 ```
 
 - Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify`.
-- GitHub Actions verifies the standalone Go module on Ubuntu without provider credentials; the macOS-only end-to-end sandbox test skips there.
+- GitHub Actions verifies the standalone Go module on Ubuntu and macOS without provider credentials; the macOS-only end-to-end sandbox test skips on Ubuntu.
 - Never claim real-provider execution unless it was actually performed; label mock and controlled-fault runs as such.
 
 ## Related documentation

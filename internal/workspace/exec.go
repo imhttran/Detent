@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,6 +90,8 @@ func (r ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Bounds Wait when a detached descendant keeps the output pipes open.
+	cmd.WaitDelay = 5 * time.Second
 	stdout := &capBuffer{max: maxCapture}
 	stderr := &capBuffer{max: maxCapture}
 	cmd.Stdout = stdout
@@ -116,11 +119,15 @@ func (r ExecRunner) Run(ctx context.Context, c Command) (Result, error) {
 			killGroup(cmd.Process.Pid, syscall.SIGKILL)
 			waitErr = <-done
 		}
-		killGroup(cmd.Process.Pid, syscall.SIGKILL)
-		waitGroupGone(cmd.Process.Pid, time.Second)
 	}
+	// Background descendants must not outlive the command and edit the
+	// workspace after its checks.
+	killGroup(cmd.Process.Pid, syscall.SIGKILL)
+	waitGroupGone(cmd.Process.Pid, time.Second)
 	exitCode := 0
-	if waitErr != nil {
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		exitCode = cmd.ProcessState.ExitCode()
+	} else if waitErr != nil {
 		if ee, ok := waitErr.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()
 		} else {

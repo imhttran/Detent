@@ -44,18 +44,20 @@ func PermissionMode(mutating bool) string {
 }
 
 func modelFor(cfg Config, profile string) string {
-	if profile == ProfileFallback {
-		return cfg.FallbackModel
+	binding, err := cfg.Binding(profile)
+	if err != nil {
+		return ""
 	}
-	return cfg.PrimaryModel
+	return binding.Model
 }
 
 // claudeCLIArgs is the single runtime argument builder used by both execution
-// and preflight keying.
-func claudeCLIArgs(cfg Config, profile string, mutating bool, schema, format string, maxTurns int, extra []string) []string {
+// and preflight keying. Native Claude receives --model directly; Ollama-hosted
+// Claude receives the model on the `ollama launch claude` prefix instead.
+func claudeCLIArgs(binding RoleBinding, mutating bool, schema, format string, maxTurns int, extra []string) []string {
 	var args []string
-	if profile == ProfilePrimary {
-		args = append(args, "--model", cfg.PrimaryModel)
+	if binding.Provider == ProviderClaude {
+		args = append(args, "--model", binding.Model)
 	}
 	args = append(args, "-p", "--output-format", format)
 	if format == "stream-json" {
@@ -78,15 +80,23 @@ func claudeCLIArgs(cfg Config, profile string, mutating bool, schema, format str
 	return args
 }
 
+func argsTemplateForBinding(binding RoleBinding, mutating bool, maxTurns int) []string {
+	claudeArgs := claudeCLIArgs(binding, mutating, schemaPlaceholder, "json", maxTurns, nil)
+	if binding.Provider == ProviderOllama {
+		return append([]string{"launch", "claude", "--model", binding.Model, "--yes", "--"}, claudeArgs...)
+	}
+	return claudeArgs
+}
+
 // ArgsTemplate returns the provider argument template with a schema
 // placeholder, used both at runtime and for preflight keying.
 func ArgsTemplate(cfg Config, profile string, mutating bool) []string {
-	claudeArgs := claudeCLIArgs(cfg, profile, mutating, schemaPlaceholder, "json", cfg.MaxTurns, nil)
-	if profile == ProfileFallback {
-		args := []string{"launch", "claude", "--model", cfg.FallbackModel, "--yes", "--"}
-		return append(args, claudeArgs...)
+	cfg = cfg.WithDefaults()
+	binding, err := cfg.Binding(profile)
+	if err != nil {
+		return nil
 	}
-	return claudeArgs
+	return argsTemplateForBinding(binding, mutating, cfg.MaxTurns)
 }
 
 type invokeOptions struct {
@@ -111,12 +121,14 @@ type preparedInvocation struct {
 }
 
 func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, error) {
+	cfg = cfg.WithDefaults()
 	profile := opts.Profile
 	if profile == "" {
 		profile = ProfilePrimary
 	}
-	if profile != ProfilePrimary && profile != ProfileFallback {
-		return preparedInvocation{}, fmt.Errorf("provider: unknown profile %q", profile)
+	binding, err := cfg.Binding(profile)
+	if err != nil {
+		return preparedInvocation{}, err
 	}
 	format := opts.OutputFormat
 	if format == "" {
@@ -130,11 +142,11 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 		maxTurns = opts.MaxTurns
 	}
 	// Build the exact runtime flag list from the same builder used for preflight keying.
-	claudeArgs := claudeCLIArgs(cfg, profile, opts.Mutating, opts.Schema, format, maxTurns, opts.ExtraArgs)
+	claudeArgs := claudeCLIArgs(binding, opts.Mutating, opts.Schema, format, maxTurns, opts.ExtraArgs)
 
 	cleanup := func() {}
 	inv := preparedInvocation{dir: opts.WorkspaceDir, cleanup: cleanup}
-	if profile == ProfileFallback {
+	if binding.Provider == ProviderOllama {
 		ollama, err := resolveBin(cfg.OllamaBin)
 		if err != nil {
 			return preparedInvocation{}, fmt.Errorf("provider: find %s: %w", cfg.OllamaBin, err)
@@ -146,7 +158,7 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 		if err := os.MkdirAll(workRoot, 0o700); err != nil {
 			return preparedInvocation{}, fmt.Errorf("provider: create work root: %w", err)
 		}
-		tempHome, err := os.MkdirTemp(workRoot, "fallback-*")
+		tempHome, err := os.MkdirTemp(workRoot, "ollama-*")
 		if err != nil {
 			return preparedInvocation{}, fmt.Errorf("provider: temp home: %w", err)
 		}
@@ -162,11 +174,10 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 			_ = os.RemoveAll(tempHome)
 			return preparedInvocation{}, fmt.Errorf("provider: temp dir: %w", err)
 		}
-		args := []string{"launch", "claude", "--model", cfg.FallbackModel, "--yes", "--"}
-		args = append(args, claudeArgs...)
+		args := append([]string{"launch", "claude", "--model", binding.Model, "--yes", "--"}, claudeArgs...)
 		inv.name = ollama
 		inv.args = args
-		inv.env = fallbackEnv(tempHome)
+		inv.env = ollamaEnv(tempHome)
 		inv.cleanup = func() { _ = os.RemoveAll(tempHome) }
 		return inv, nil
 	}
@@ -176,7 +187,7 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 	}
 	inv.name = claudeBin
 	inv.args = claudeArgs
-	inv.env = primaryEnv()
+	inv.env = claudeEnv()
 	inv.cleanup = cleanup
 	return inv, nil
 }
@@ -250,6 +261,11 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 	if profile == "" {
 		profile = ProfilePrimary
 	}
+	cfg := c.Config.WithDefaults()
+	binding, berr := cfg.Binding(profile)
+	if berr != nil {
+		return Response{}, &Error{Kind: ErrProvider, Message: berr.Error()}
+	}
 	inv := invokeOptions{
 		Profile:      profile,
 		Mutating:     req.Mutating,
@@ -258,18 +274,23 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 		WorkspaceDir: req.WorkspaceDir,
 		WorkRoot:     req.WorkRoot,
 		OutputFormat: "json",
-		Timeout:      c.Config.Timeout,
+		Timeout:      cfg.Timeout,
 	}
-	res, _, err := InvokeRaw(ctx, c.runner(), c.Config, inv)
+	baseResp := Response{
+		Provider: binding.Provider,
+		Profile:  profile,
+		Model:    binding.Model,
+	}
+	res, _, err := InvokeRaw(ctx, c.runner(), cfg, inv)
 	if err != nil {
-		return Response{}, &Error{Kind: ErrProvider, Message: RedactSecrets(err.Error(), secretEnvValues()...)}
+		return baseResp, &Error{Kind: ErrProvider, Message: RedactSecrets(err.Error(), secretEnvValues()...)}
 	}
 	redactedOut := RedactSecrets(res.Stdout, secretEnvValues()...)
 	redactedErr := RedactSecrets(res.Stderr, secretEnvValues()...)
 	resp := Response{
-		Provider:  ProviderClaude,
+		Provider:  binding.Provider,
 		Profile:   profile,
-		Model:     modelFor(c.Config, profile),
+		Model:     binding.Model,
 		Duration:  res.Duration.Milliseconds(),
 		RawStdout: redactedOut,
 		RawStderr: redactedErr,

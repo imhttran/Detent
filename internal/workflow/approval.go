@@ -75,6 +75,11 @@ func (e *Engine) RecordDecision(ctx context.Context, req DecisionRequest) (*stat
 	}
 
 	store := state.NewStore(e.VarRoot, req.WorkflowID)
+	unlock, err := lockExisting(store)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := store.Load()
 	if err != nil {
 		return nil, err

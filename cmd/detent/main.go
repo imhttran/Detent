@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -90,6 +91,12 @@ Commands:
   status <workflow-id>      Print persisted workflow state as JSON
   metrics                   Print event-derived reliability metrics as JSON
 
+Provider role overrides supported by preflight and run:
+  --primary-provider <claude|ollama>  --primary-model <model>
+  --fallback-provider <claude|ollama> --fallback-model <model>
+  --fallback-enabled <true|false>
+Precedence: CLI options > process DETENT_* env > operator .env > legacy ORCHESTRATOR_* env > defaults.
+
 Run commands from the target repository root containing detent.json. Human approvals
 and clarifications prompt on stdin and require a TTY; without a TTY the workflow
 persists awaiting_human/stopped state. An explicit operator decision may instead be
@@ -107,40 +114,31 @@ func repoRoot() (string, error) {
 }
 
 func hasSkills(root string) bool {
-	info, err := os.Stat(filepath.Join(root, ".agents", "skills"))
-	return err == nil && info.IsDir()
+	info, err := os.Stat(filepath.Join(root, ".agents", "skills", "CONTRACT.md"))
+	return err == nil && info.Mode().IsRegular()
 }
 
-// skillsRoot locates the Detent project checkout providing the canonical
-// lifecycle skills. DETENT_HOME takes precedence, then ancestors of the
-// executable, then the current working directory.
-func skillsRoot(root string) (string, error) {
+// skillsRoot locates the Detent checkout providing the canonical lifecycle
+// skills: DETENT_HOME, else ancestors of the executable. The target repository
+// (the working directory) never supplies them implicitly.
+func skillsRoot() (string, error) {
 	if home := strings.TrimSpace(os.Getenv("DETENT_HOME")); home != "" {
 		abs, err := filepath.Abs(home)
 		if err != nil {
 			return "", err
 		}
 		if !hasSkills(abs) {
-			return "", fmt.Errorf("detent: DETENT_HOME %s does not contain .agents/skills", abs)
+			return "", fmt.Errorf("detent: DETENT_HOME %s does not contain .agents/skills/CONTRACT.md", abs)
 		}
 		return abs, nil
 	}
-	var candidates []string
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
 		for i := 0; i < 4; i++ {
-			candidates = append(candidates, dir)
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
+			if hasSkills(dir) {
+				return dir, nil
 			}
-			dir = parent
-		}
-	}
-	candidates = append(candidates, root)
-	for _, candidate := range candidates {
-		if hasSkills(candidate) {
-			return candidate, nil
+			dir = filepath.Dir(dir)
 		}
 	}
 	return "", fmt.Errorf("detent: cannot locate lifecycle skills (.agents/skills); set DETENT_HOME to the Detent project directory")
@@ -152,7 +150,10 @@ func baseEngineFor() (*workflow.Engine, error) {
 		return nil, err
 	}
 	varRoot := filepath.Join(root, "var")
-	cfg := provider.LoadConfig(root, varRoot)
+	cfg, err := provider.LoadConfig(provider.LoadOptions{Root: root, VarRoot: varRoot})
+	if err != nil {
+		return nil, err
+	}
 	return &workflow.Engine{
 		RepoRoot: root,
 		VarRoot:  varRoot,
@@ -161,7 +162,7 @@ func baseEngineFor() (*workflow.Engine, error) {
 	}, nil
 }
 
-func engineFor() (*workflow.Engine, error) {
+func engineFor(overrides provider.Overrides) (*workflow.Engine, error) {
 	root, err := repoRoot()
 	if err != nil {
 		return nil, err
@@ -170,12 +171,20 @@ func engineFor() (*workflow.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	skills, err := skillsRoot(root)
+	skills, err := skillsRoot()
 	if err != nil {
 		return nil, err
 	}
 	varRoot := filepath.Join(root, "var")
-	cfg := provider.LoadConfig(root, varRoot)
+	cfg, err := provider.LoadConfig(provider.LoadOptions{
+		Root:      root,
+		VarRoot:   varRoot,
+		ConfigDir: skills,
+		Overrides: overrides,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &workflow.Engine{
 		RepoRoot:   root,
 		VarRoot:    varRoot,
@@ -186,17 +195,71 @@ func engineFor() (*workflow.Engine, error) {
 	}, nil
 }
 
+type optionalBoolFlag struct {
+	set   bool
+	value bool
+}
+
+func (o *optionalBoolFlag) String() string {
+	if !o.set {
+		return ""
+	}
+	return strconv.FormatBool(o.value)
+}
+
+func (o *optionalBoolFlag) Set(v string) error {
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return fmt.Errorf("invalid boolean %q", v)
+	}
+	o.set = true
+	o.value = b
+	return nil
+}
+
+type providerFlags struct {
+	primaryProvider  string
+	primaryModel     string
+	fallbackProvider string
+	fallbackModel    string
+	fallbackEnabled  optionalBoolFlag
+}
+
+func (p *providerFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&p.primaryProvider, "primary-provider", "", "primary provider identity: claude or ollama (overrides env/.env)")
+	fs.StringVar(&p.primaryModel, "primary-model", "", "primary model (overrides env/.env)")
+	fs.StringVar(&p.fallbackProvider, "fallback-provider", "", "fallback provider identity: claude or ollama (overrides env/.env)")
+	fs.StringVar(&p.fallbackModel, "fallback-model", "", "fallback model (overrides env/.env)")
+	fs.Var(&p.fallbackEnabled, "fallback-enabled", "enable eligible-failure fallback: true or false (overrides env/.env)")
+}
+
+func (p *providerFlags) overrides() provider.Overrides {
+	ov := provider.Overrides{
+		PrimaryProvider:  p.primaryProvider,
+		PrimaryModel:     p.primaryModel,
+		FallbackProvider: p.fallbackProvider,
+		FallbackModel:    p.fallbackModel,
+	}
+	if p.fallbackEnabled.set {
+		v := p.fallbackEnabled.value
+		ov.FallbackEnabled = &v
+	}
+	return ov
+}
+
 func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 func cmdPreflight(args []string) int {
 	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	var pf providerFlags
+	pf.register(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "preflight takes no arguments")
+		fmt.Fprintln(os.Stderr, "preflight takes no positional arguments")
 		return 2
 	}
 	root, err := repoRoot()
@@ -205,7 +268,11 @@ func cmdPreflight(args []string) int {
 		return 1
 	}
 	varRoot := filepath.Join(root, "var")
-	cfg := provider.LoadConfig(root, varRoot)
+	cfg, err := provider.LoadConfig(provider.LoadOptions{Root: root, VarRoot: varRoot, Overrides: pf.overrides()})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "preflight: %v\n", err)
+		return 1
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
 	file, err := provider.RunPreflight(ctx, workspace.ExecRunner{}, cfg)
@@ -214,7 +281,7 @@ func cmdPreflight(args []string) int {
 		if rec.Passed {
 			status = "PASSED"
 		}
-		fmt.Printf("preflight profile=%s model=%s status=%s key=%s\n", rec.Profile, rec.Model, status, rec.Key)
+		fmt.Printf("preflight profile=%s provider=%s model=%s status=%s key=%s\n", rec.Profile, rec.Provider, rec.Model, status, rec.Key)
 		for _, c := range rec.Checks {
 			mark := "ok"
 			if !c.Passed {
@@ -234,10 +301,12 @@ func cmdPreflight(args []string) int {
 func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	req := fs.String("request", "", "requirement text or @file")
-	providerName := fs.String("provider", "claude", "provider: claude or mock")
+	providerName := fs.String("provider", "claude", "execution adapter: claude (real Claude Code harness) or mock")
 	mockScript := fs.String("mock-script", "", "path to deterministic mock script (required for --provider mock)")
 	var faults faultList
 	fs.Var(&faults, "inject-fault", "controlled fault: <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required> (repeatable)")
+	var pf providerFlags
+	pf.register(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -263,7 +332,7 @@ func cmdRun(args []string) int {
 			return 1
 		}
 	}
-	eng, err := engineFor()
+	eng, err := engineFor(pf.overrides())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 		return 1
@@ -284,7 +353,7 @@ func cmdResume(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: detent resume <workflow-id>")
 		return 2
 	}
-	eng, err := engineFor()
+	eng, err := engineFor(provider.Overrides{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "resume: %v\n", err)
 		return 1
@@ -390,7 +459,7 @@ func cmdApply(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: detent apply <workflow-id>")
 		return 2
 	}
-	eng, err := engineFor()
+	eng, err := engineFor(provider.Overrides{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apply: %v\n", err)
 		return 1

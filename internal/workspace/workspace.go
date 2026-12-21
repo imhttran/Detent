@@ -37,6 +37,9 @@ func Create(repoRoot, varRoot, id string) (*Workspace, error) {
 	if _, err := os.Stat(dir); err == nil {
 		return nil, fmt.Errorf("workspace: %s already exists", dir)
 	}
+	if err := checkTarget(repoRoot, varRoot); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("workspace: create dir: %w", err)
 	}
@@ -45,6 +48,16 @@ func Create(repoRoot, varRoot, id string) (*Workspace, error) {
 		return nil, err
 	}
 	for _, rel := range files {
+		// Target-committed Claude settings can declare hooks and permission
+		// grants that would run outside provider confinement.
+		if isClaudeSettings(rel) {
+			continue
+		}
+		// Listed as an entry, .claude is a file or symlink that could smuggle
+		// settings past the exclusion above.
+		if strings.EqualFold(rel, ".claude") {
+			return nil, fmt.Errorf("workspace: target .claude must be a real directory, not a file or symlink")
+		}
 		if err := copyEntry(repoRoot, dir, rel); err != nil {
 			return nil, err
 		}
@@ -59,6 +72,41 @@ func Create(repoRoot, varRoot, id string) (*Workspace, error) {
 	}
 	w.Baseline = strings.TrimSpace(base)
 	return w, nil
+}
+
+func isClaudeSettings(rel string) bool {
+	return strings.EqualFold(rel, ".claude/settings.json") || strings.EqualFold(rel, ".claude/settings.local.json")
+}
+
+// checkTopLevel rejects a target that is a subdirectory of a Git repository:
+// `git apply` silently skips patch paths there.
+func checkTopLevel(repoRoot string) error {
+	cmd := exec.Command("git", "-C", repoRoot, "rev-parse", "--show-prefix")
+	cmd.Env = gitBaseEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("workspace: %s is not a Git repository: %w", repoRoot, err)
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		return fmt.Errorf("workspace: %s must be the top level of its Git repository", repoRoot)
+	}
+	return nil
+}
+
+func checkTarget(repoRoot, varRoot string) error {
+	if err := checkTopLevel(repoRoot); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(repoRoot, varRoot)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil // runtime state lives outside the target
+	}
+	cmd := exec.Command("git", "-C", repoRoot, "check-ignore", "-q", filepath.Join(rel, "probe"))
+	cmd.Env = gitBaseEnv()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("workspace: add %s/ to the target .gitignore; Detent writes runtime state there", filepath.ToSlash(rel))
+	}
+	return nil
 }
 
 func listSourceFiles(repoRoot string) ([]string, error) {
@@ -165,6 +213,15 @@ func (w *Workspace) gitArgs(args ...string) []string {
 }
 
 func (w *Workspace) git(args ...string) (string, error) {
+	// A nested repository carries its own config (for example clean filters)
+	// that Git would execute outside the sandbox.
+	_, nested, err := w.controlFiles()
+	if err != nil {
+		return "", err
+	}
+	if len(nested) > 0 {
+		return "", fmt.Errorf("git %s: refusing to run with nested Git repository %s", strings.Join(args, " "), nested[0])
+	}
 	cmd := exec.Command("git", w.gitArgs(args...)...)
 	cmd.Env = gitBaseEnv()
 	var out, stderr bytes.Buffer
@@ -176,17 +233,80 @@ func (w *Workspace) git(args ...string) (string, error) {
 	return out.String(), nil
 }
 
-func (w *Workspace) gitInput(input []byte, args ...string) (string, error) {
-	cmd := exec.Command("git", w.gitArgs(args...)...)
-	cmd.Env = gitBaseEnv()
-	cmd.Stdin = bytes.NewReader(input)
-	var out, stderr bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+// controlFiles walks the workspace for .gitignore files (path to content
+// digest) and nested .git entries.
+// ponytail: full walk before every Git command; cache if large trees get slow.
+func (w *Workspace) controlFiles() (ignore map[string]string, nested []string, err error) {
+	ignore = map[string]string{}
+	err = filepath.WalkDir(w.Dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(w.Dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		switch {
+		case strings.EqualFold(d.Name(), ".git"):
+			if rel != ".git" {
+				nested = append(nested, rel)
+			}
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+		case strings.EqualFold(d.Name(), ".gitignore") && !d.IsDir():
+			var data []byte
+			if d.Type()&fs.ModeSymlink != 0 {
+				target, err := os.Readlink(p)
+				if err != nil {
+					return err
+				}
+				data = []byte("symlink:" + target)
+			} else if data, err = os.ReadFile(p); err != nil {
+				return err
+			}
+			ignore[rel] = DiffHash(data)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("workspace: scan: %w", err)
 	}
-	return out.String(), nil
+	return ignore, nested, nil
+}
+
+// NestedRepos lists .git entries below the workspace root.
+func (w *Workspace) NestedRepos() ([]string, error) {
+	_, nested, err := w.controlFiles()
+	return nested, err
+}
+
+// IgnoreRules snapshots every .gitignore file in the workspace.
+func (w *Workspace) IgnoreRules() (map[string]string, error) {
+	ignore, _, err := w.controlFiles()
+	return ignore, err
+}
+
+// RemoveNewIgnoreRules deletes .gitignore files added or changed since the
+// snapshot, so files they hid become visible to Git again, and returns them.
+func (w *Workspace) RemoveNewIgnoreRules(before map[string]string) ([]string, error) {
+	after, err := w.IgnoreRules()
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	for rel, digest := range after {
+		if before[rel] == digest {
+			continue
+		}
+		if err := os.Remove(filepath.Join(w.Dir, filepath.FromSlash(rel))); err != nil {
+			return nil, fmt.Errorf("workspace: remove %s: %w", rel, err)
+		}
+		changed = append(changed, rel)
+	}
+	sort.Strings(changed)
+	return changed, nil
 }
 
 // Open reattaches to an existing isolated workspace.
@@ -257,6 +377,9 @@ func (w *Workspace) GitDirPathExists() bool {
 // Clean restores the workspace to its last checkpoint and removes untracked
 // non-ignored files.
 func (w *Workspace) Clean() error {
+	if err := w.removeNestedRepos(); err != nil {
+		return err
+	}
 	if _, err := w.git("reset", "--hard", "HEAD"); err != nil {
 		return err
 	}
@@ -266,8 +389,29 @@ func (w *Workspace) Clean() error {
 	return nil
 }
 
-// Dirty reports whether the workspace has non-ignored changes.
+func (w *Workspace) removeNestedRepos() error {
+	nested, err := w.NestedRepos()
+	if err != nil {
+		return err
+	}
+	for _, rel := range nested {
+		if err := os.RemoveAll(filepath.Join(w.Dir, filepath.FromSlash(rel))); err != nil {
+			return fmt.Errorf("workspace: remove nested repository %s: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+// Dirty reports whether the workspace has non-ignored changes. A nested
+// repository counts as dirty without running Git.
 func (w *Workspace) Dirty() (bool, error) {
+	nested, err := w.NestedRepos()
+	if err != nil {
+		return false, err
+	}
+	if len(nested) > 0 {
+		return true, nil
+	}
 	out, err := w.git("status", "--porcelain=v1", "-z")
 	if err != nil {
 		return false, err
@@ -306,6 +450,16 @@ func (w *Workspace) StagedDiff() ([]byte, error) {
 	return []byte(out), nil
 }
 
+// StagedScanDiff renders every staged change as text so binary-looking files
+// cannot hide content from the secret scan.
+func (w *Workspace) StagedScanDiff() ([]byte, error) {
+	out, err := w.git("diff", "--cached", "--text", "--no-textconv", "--no-ext-diff", "--no-renames", "--no-color")
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
+}
+
 // CumulativeDiff returns the baseline-to-HEAD patch.
 func (w *Workspace) CumulativeDiff() ([]byte, error) {
 	out, err := w.git("diff", "--binary", "--no-renames", "--no-color", w.Baseline, "HEAD")
@@ -315,11 +469,9 @@ func (w *Workspace) CumulativeDiff() ([]byte, error) {
 	return []byte(out), nil
 }
 
-// Checkpoint stages and commits all changes, returning the new commit hash.
+// Checkpoint commits exactly the staged (already policy-checked) index and
+// returns the new commit hash. It never stages.
 func (w *Workspace) Checkpoint(message string) (string, error) {
-	if err := w.StageAll(); err != nil {
-		return "", err
-	}
 	if _, err := w.git("commit", "--allow-empty", "-m", message); err != nil {
 		return "", err
 	}
@@ -333,6 +485,9 @@ func (w *Workspace) Checkpoint(message string) (string, error) {
 // ResetTo restores the workspace to a specific commit, discarding tracked and
 // untracked non-ignored changes.
 func (w *Workspace) ResetTo(commit string) error {
+	if err := w.removeNestedRepos(); err != nil {
+		return err
+	}
 	if _, err := w.git("reset", "--hard", commit); err != nil {
 		return err
 	}
@@ -390,6 +545,9 @@ func SourceFingerprint(repoRoot string) (string, error) {
 // Apply applies the baseline-to-HEAD patch to the source repository without
 // committing or staging. It refuses when the source has changed since start.
 func Apply(w *Workspace, expectedFingerprint string) error {
+	if err := checkTopLevel(w.RepoRoot); err != nil {
+		return err
+	}
 	current, err := SourceFingerprint(w.RepoRoot)
 	if err != nil {
 		return err

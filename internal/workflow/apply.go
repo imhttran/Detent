@@ -25,6 +25,11 @@ type AppliedRecord struct {
 // is dirty, or the source repository changed since the workflow started.
 func (e *Engine) Apply(id string) (*state.State, error) {
 	store := state.NewStore(e.VarRoot, id)
+	unlock, err := lockExisting(store)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := store.Load()
 	if err != nil {
 		return nil, err

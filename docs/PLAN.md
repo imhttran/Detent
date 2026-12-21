@@ -49,3 +49,16 @@ The following enhancements are explicitly deferred and are **not implemented** i
 - Evaluate replacing the deprecated macOS sandbox profile with a supported isolation mechanism across platforms.
 - Add noninteractive clarification answers once an operator-side token/state design is approved.
 - Expand metrics reporting while keeping event-derived calculation and local state semantics.
+
+Post-migration review backlog:
+
+- Decide whether a requirements-driven replan must also rerun and re-approve the design.
+- Decide whether `warm` should run only when explicitly configured, or be sandboxed with network access.
+- Make approval finalization crash-safe (a crash after a decision is consumed can strand a one-attempt task).
+- Run verification with ignored workspace files removed, so hidden inputs cannot affect results.
+- Remove Java-specific sandbox allowances and let targets declare toolchain environment; Go module and user-directory toolchains are not provisionable today.
+- Reconsider the built-in `scripts/` and `config/` protections for targets that keep source there.
+- Deliver `CONTRACT.md` rules to agents, or drop the claim that they apply.
+- Recognize current Claude quota messages from captured output, and classify provider errors without matching model prose.
+- Reject duplicate or wrong-case `detent.json` keys; validate workflow ids for `status`, `resume`, and `apply`.
+- Embed skills in the binary and remove the legacy `ORCHESTRATOR_*` names.

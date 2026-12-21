@@ -213,6 +213,12 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	}
 	st.SourceFingerprint = fpBefore
 	st.Baseline = ws.Baseline
+	st.WarmPending = true
+	unlock, err := store.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := store.Save(st); err != nil {
 		return nil, err
 	}
@@ -233,22 +239,36 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		return s.st, s.failWorkflow("create verifier: " + err.Error())
 	}
 	s.verifier = verifier
-	if err := verifier.Warm(ctx); err != nil {
-		if ctx.Err() != nil {
-			s.st.Status = state.StatusStopped
-			_ = s.save()
-			s.emit(state.ActorEngine, "", 0, state.EventWorkflowStopped, "stopped", "", map[string]any{"reason": "signal during warm-up"})
-			return s.st, ErrStopped
-		}
-		return s.st, s.failWorkflow("baseline verification warm-up failed: " + err.Error())
-	}
-	if err := s.ensureBaseline(ctx); err != nil {
+	if err := s.warmAndBaseline(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return s.stop(ctx)
 		}
 		return s.st, err
 	}
 	return s.run(ctx)
+}
+
+// warmAndBaseline runs before any provider dispatch, on the unmodified
+// workspace.
+func (s *session) warmAndBaseline(ctx context.Context) error {
+	if err := s.verifier.Warm(ctx); err != nil {
+		if ctx.Err() != nil {
+			return context.Canceled
+		}
+		return s.failWorkflow("baseline verification warm-up failed: " + err.Error())
+	}
+	if err := s.ensureBaseline(ctx); err != nil {
+		return err
+	}
+	nested, err := s.ws.NestedRepos()
+	if err != nil {
+		return err
+	}
+	if len(nested) > 0 {
+		return s.failWorkflow("unsupported target: warm-up or baseline created a nested Git repository at " + nested[0])
+	}
+	s.st.WarmPending = false
+	return s.save()
 }
 
 // reopenFailedTasks permits governed recovery of a failed workflow only when
@@ -294,6 +314,14 @@ func reopenFailedTasks(st *state.State) ([]*state.TaskState, error) {
 	return failed, nil
 }
 
+// lockExisting locks a workflow without creating state for an unknown id.
+func lockExisting(store *state.Store) (func(), error) {
+	if _, err := os.Stat(store.StatePath()); err != nil {
+		return nil, fmt.Errorf("workflow: %w", err)
+	}
+	return store.Lock()
+}
+
 func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if err := skill.ValidateTree(e.skillsRoot()); err != nil {
 		return nil, err
@@ -302,6 +330,11 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		return nil, err
 	}
 	store := state.NewStore(e.VarRoot, id)
+	unlock, err := lockExisting(store)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	st, err := store.Load()
 	if err != nil {
 		return nil, err
@@ -367,8 +400,14 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if err := s.recoverOnResume(); err != nil {
 		return st, err
 	}
-	if _, err := os.Stat(s.baselineMarkerPath()); os.IsNotExist(err) {
-		if berr := s.ensureBaseline(ctx); berr != nil {
+	// Warm runs unsandboxed, so it is repeated only if it never completed (state,
+	// unlike the cache marker, is not writable by sandboxed code).
+	prepare := s.ensureBaseline
+	if st.WarmPending {
+		prepare = s.warmAndBaseline
+	}
+	if _, err := os.Stat(s.baselineMarkerPath()); st.WarmPending || os.IsNotExist(err) {
+		if berr := prepare(ctx); berr != nil {
 			if errors.Is(berr, context.Canceled) {
 				return s.stop(ctx)
 			}
@@ -442,6 +481,7 @@ type attemptResult struct {
 	canceled      bool
 	releaseVerify *workspace.Result
 	releaseErr    error
+	ignoreRules   []string // .gitignore files the provider added or changed
 }
 
 type session struct {
@@ -725,6 +765,13 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			revision: s.st.PlanRevision,
 			mutating: task.Spec.Mutating,
 		}
+		if task.Spec.Mutating {
+			ignore, err := s.ws.IgnoreRules()
+			if err != nil {
+				return nil, err
+			}
+			s.st.IgnoreBefore = ignore
+		}
 		if err := s.save(); err != nil {
 			return nil, err
 		}
@@ -884,6 +931,13 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Mutating:     spec.Mutating,
 		Profile:      info.profile,
 	})
+	if spec.Mutating {
+		// Whatever the outcome: new ignore rules would hide files from every gate.
+		if res.ignoreRules, err = s.ws.RemoveNewIgnoreRules(s.st.IgnoreBefore); err != nil {
+			res.fatalErr = err
+			return res
+		}
+	}
 	if ctx.Err() != nil || errors.Is(perr, context.Canceled) {
 		res.canceled = true
 		return res
@@ -1028,6 +1082,7 @@ func (s *session) completeRecovery(task *state.TaskState) {
 }
 
 func (s *session) processAttemptResult(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) error {
+	s.st.IgnoreBefore = nil
 	if res.fatalErr != nil {
 		task.Unrecoverable = true
 		task.Status = state.TaskFailed
@@ -1040,23 +1095,31 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 			return context.Canceled
 		}
 		if res.releaseErr != nil || res.releaseVerify.TimedOut || res.releaseVerify.ExitCode != 0 {
-			feedback := verificationFailureMessage("release pre-verification `make verify`", *res.releaseVerify, res.releaseErr)
-			infra := IsInfrastructureFailure(*res.releaseVerify, res.releaseErr)
+			verifyAll := commandString(s.e.Target.Verification.VerifyAll)
+			feedback := verificationFailureMessage("release pre-verification `"+verifyAll+"`", *res.releaseVerify, res.releaseErr)
+			infra := IsInfrastructureFailure(*res.releaseVerify, res.releaseErr, s.e.Target.Verification.InfrastructurePatterns...)
 			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "failed", info.origin, map[string]any{
-				"stage": "make verify", "exit_code": res.releaseVerify.ExitCode, "timed_out": res.releaseVerify.TimedOut,
+				"stage": "verify_all", "command": verifyAll, "exit_code": res.releaseVerify.ExitCode, "timed_out": res.releaseVerify.TimedOut,
 				"output": provider.RedactSecrets(tailOutput(res.releaseVerify.Stdout, res.releaseVerify.Stderr)), "infrastructure_failure": infra,
 			})
 			if infra {
-				return s.infrastructureFailure(task, info, "make verify", feedback)
+				return s.infrastructureFailure(task, info, "verify_all", feedback)
 			}
 			return s.handleFailure(ctx, task, info, "verify_fail", feedback, info.origin)
 		}
 		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "passed", info.origin, map[string]any{
-			"stage": "make verify", "exit_code": 0, "duration_ms": res.releaseVerify.Duration.Milliseconds(),
+			"stage": "verify_all", "exit_code": 0, "duration_ms": res.releaseVerify.Duration.Milliseconds(),
 		})
 	}
 	if res.canceled {
 		return context.Canceled
+	}
+	if len(res.ignoreRules) > 0 {
+		var violations []workspace.PolicyViolation
+		for _, p := range res.ignoreRules {
+			violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "added or changed ignore rules"})
+		}
+		return s.policyViolation(ctx, task, info, violations)
 	}
 	if res.perr != nil {
 		return s.handleFailure(ctx, task, info, res.perr.Kind, res.perr.Message, info.origin)
@@ -1120,7 +1183,11 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 		return s.approvalGate(ctx, task, info, state.ApprovalRelease, subject, summary, string(diff))
 	}
 	if task.Spec.Skill == "planning" {
-		if err := ValidatePlan(result.Tasks, s.e.policy()); err != nil {
+		err := ValidatePlan(result.Tasks, s.e.policy())
+		if err == nil {
+			err = s.checkSeedDependencies(result.Tasks)
+		}
+		if err != nil {
 			return s.handleFailure(ctx, task, info, provider.ErrInvalidOutput, "plan validation failed: "+err.Error(), info.origin)
 		}
 		if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
@@ -1165,6 +1232,19 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 		return s.processMutatingResult(ctx, task, info, resp, result)
 	}
 	return s.processReadOnlyResult(ctx, task, info, resp, result)
+}
+
+// checkSeedDependencies rejects plans depending on a seed task this workflow
+// does not have (impact exists only for brownfield runs).
+func (s *session) checkSeedDependencies(specs []state.TaskSpec) error {
+	for _, spec := range specs {
+		for _, dep := range spec.DependsOn {
+			if seedKeys[dep] && s.st.Task(dep) == nil {
+				return fmt.Errorf("plan: task %q depends on absent seed task %q", spec.Key, dep)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *session) ensureReadOnlyIntegrity(task *state.TaskState, info attemptInfo) error {
@@ -1217,8 +1297,17 @@ func (s *session) processReadOnlyResult(ctx context.Context, task *state.TaskSta
 func (s *session) finishTask(ctx context.Context, task *state.TaskState, info attemptInfo, outcome string, resp *provider.Response, extra map[string]any) error {
 	task.Status = state.TaskDone
 	s.completeRecovery(task)
-	if err := s.save(); err != nil {
-		return err
+	upstreamChanged := false
+	if seedKeys[task.Spec.Key] && task.Spec.Key != "planning" && s.st.PlanDigest != "" {
+		expected := s.st.PlanUpstream[task.Spec.Key]
+		upstreamChanged = expected != "" && expected != task.LastArtifactHash
+	}
+	// A required replan is persisted by triggerReplan in one write with the
+	// done status, so a crash cannot keep the stale plan.
+	if !upstreamChanged {
+		if err := s.save(); err != nil {
+			return err
+		}
 	}
 	detail := map[string]any{}
 	if resp != nil {
@@ -1232,32 +1321,49 @@ func (s *session) finishTask(ctx context.Context, task *state.TaskState, info at
 		detail[k] = v
 	}
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskCompleted, outcome, info.origin, detail)
-	if !seedKeys[task.Spec.Key] && task.Spec.Skill == "release" {
-		// release completion is finalized by the approval path
-		return nil
-	}
-	if seedKeys[task.Spec.Key] && task.Spec.Key != "planning" && s.st.PlanDigest != "" {
-		if expected := s.st.PlanUpstream[task.Spec.Key]; expected != "" && expected != task.LastArtifactHash {
-			return s.triggerReplan(ctx, info, "upstream_"+task.Spec.Key+"_changed", fmt.Sprintf("Upstream artifact %q changed after rerun (old %s, new %s).", task.Spec.Key, expected, task.LastArtifactHash))
-		}
+	if upstreamChanged {
+		return s.triggerReplan(ctx, info, "upstream_"+task.Spec.Key+"_changed", fmt.Sprintf("Upstream artifact %q changed after rerun (old %s, new %s).", task.Spec.Key, s.st.PlanUpstream[task.Spec.Key], task.LastArtifactHash))
 	}
 	return nil
 }
 
-func (s *session) processMutatingResult(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
+// stageAndCheck stages the workspace and applies policy to the staged change.
+func (s *session) stageAndCheck(scope []string) ([]byte, []workspace.PolicyViolation, error) {
+	nested, err := s.ws.NestedRepos()
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(nested) > 0 {
+		var violations []workspace.PolicyViolation
+		for _, p := range nested {
+			violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "nested Git repository"})
+		}
+		return nil, violations, nil
+	}
 	if err := s.ws.StageAll(); err != nil {
-		return err
+		return nil, nil, err
 	}
 	paths, err := s.ws.StagedPaths()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	diff, err := s.ws.StagedDiff()
 	if err != nil {
+		return nil, nil, err
+	}
+	scan, err := s.ws.StagedScanDiff()
+	if err != nil {
+		return nil, nil, err
+	}
+	return diff, s.e.policy().CheckDiff(scope, true, paths, scan), nil
+}
+
+func (s *session) processMutatingResult(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
+	_, violations, err := s.stageAndCheck(task.Spec.WriteScope)
+	if err != nil {
 		return err
 	}
-	policy := s.e.policy()
-	if violations := policy.CheckDiff(task.Spec.WriteScope, true, paths, diff); len(violations) > 0 {
+	if len(violations) > 0 {
 		return s.policyViolation(ctx, task, info, violations)
 	}
 	if info.fault == "verify_fail" {
@@ -1280,18 +1386,11 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 		}
 		return s.handleFailure(ctx, task, info, "verify_fail", feedback, info.origin)
 	}
-	if err := s.ws.StageAll(); err != nil {
-		return err
-	}
-	paths, err = s.ws.StagedPaths()
+	_, violations, err = s.stageAndCheck(task.Spec.WriteScope)
 	if err != nil {
 		return err
 	}
-	diff, err = s.ws.StagedDiff()
-	if err != nil {
-		return err
-	}
-	if violations := policy.CheckDiff(task.Spec.WriteScope, true, paths, diff); len(violations) > 0 {
+	if len(violations) > 0 {
 		return s.policyViolation(ctx, task, info, violations)
 	}
 	verifyCmd := commandString(s.e.Target.Verification.Verify)
@@ -1314,18 +1413,11 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "passed", info.origin, map[string]any{
 		"stage": "verify", "command": verifyCmd, "exit_code": 0, "duration_ms": vres.Duration.Milliseconds(),
 	})
-	if err := s.ws.StageAll(); err != nil {
-		return err
-	}
-	paths, err = s.ws.StagedPaths()
+	diff, violations, err := s.stageAndCheck(task.Spec.WriteScope)
 	if err != nil {
 		return err
 	}
-	diff, err = s.ws.StagedDiff()
-	if err != nil {
-		return err
-	}
-	if violations := policy.CheckDiff(task.Spec.WriteScope, true, paths, diff); len(violations) > 0 {
+	if len(violations) > 0 {
 		return s.policyViolation(ctx, task, info, violations)
 	}
 	currentFP, err := workspace.SourceFingerprint(s.e.RepoRoot)
@@ -1956,6 +2048,15 @@ func (s *session) recoverOnResume() error {
 				t.Status = state.TaskPending
 			}
 			return s.save()
+		}
+	}
+	// A crash mid-attempt may have left ignore rules hiding files from cleanup.
+	for _, t := range s.st.Tasks {
+		if t.Status == state.TaskRunning && t.Spec.Mutating && s.st.IgnoreBefore != nil {
+			if _, err := s.ws.RemoveNewIgnoreRules(s.st.IgnoreBefore); err != nil {
+				return err
+			}
+			s.st.IgnoreBefore = nil
 		}
 	}
 	if err := s.cleanWorkspaceForStale("resume_dirty_workspace"); err != nil {
