@@ -382,6 +382,19 @@ func TestScheduledFallbackRequiresEnabledFallback(t *testing.T) {
 	}
 }
 
+func TestResumeRefusesWorkflowWithoutRoleBindings(t *testing.T) {
+	varRoot := t.TempDir()
+	eng := newTestEngine(t, setupRepo(t), varRoot, &scriptedProvider{}, &fakeVerifier{}, nil, false)
+	st := state.NewState("wf-legacy", "Build it.", provider.ProviderClaude, state.OriginRealProvider, time.Now().UTC())
+	st.Status = state.StatusStopped
+	if err := state.NewStore(varRoot, st.ID).Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Resume(context.Background(), st.ID); err == nil || !strings.Contains(err.Error(), "predates saved provider bindings") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestRetryAndFallback(t *testing.T) {
 	t.Run("retry then success", func(t *testing.T) {
 		repo := setupRepo(t)

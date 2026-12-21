@@ -396,6 +396,11 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if st.Status == state.StatusCompleted {
 		return st, fmt.Errorf("workflow %s is already completed", id)
 	}
+	// Older states recorded no role bindings, and the built-in primary and
+	// fallback have since swapped: defaulting them would silently rebind.
+	if st.Provider == provider.ProviderClaude && (st.PrimaryProvider == "" || st.PrimaryModel == "" || st.FallbackProvider == "" || st.FallbackModel == "") {
+		return st, fmt.Errorf("workflow %s predates saved provider bindings and cannot be resumed: finish it with the Detent version that started it, or start a new run", id)
+	}
 	prevStatus := st.Status
 	recoveryMode := ""
 	var reopenedTasks []*state.TaskState
@@ -541,6 +546,8 @@ type attemptResult struct {
 	releaseVerify *workspace.Result
 	releaseErr    error
 	ignoreRules   []string // .gitignore files the provider added or changed
+	provider      string
+	model         string
 	planted       []string // Claude settings found before provider launch
 }
 
@@ -830,6 +837,10 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			revision: s.st.PlanRevision,
 			mutating: task.Spec.Mutating,
 		}
+		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
+		if faultName != "" {
+			info.provider, info.model = "controlled_fault", "controlled_fault"
+		}
 		if task.Spec.Mutating {
 			ignore, err := s.ws.IgnoreRules()
 			if err != nil {
@@ -1007,6 +1018,15 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Mutating:     spec.Mutating,
 		Profile:      info.profile,
 	})
+	if resp.Provider != "" {
+		res.provider = resp.Provider
+	}
+	if resp.Model != "" {
+		res.model = resp.Model
+	}
+	if resp.Profile != "" {
+		res.info.profile = resp.Profile
+	}
 	if spec.Mutating {
 		// Whatever the outcome: new ignore rules would hide files from every gate.
 		if res.ignoreRules, err = s.ws.RemoveNewIgnoreRules(s.st.IgnoreBefore); err != nil {
@@ -1159,6 +1179,18 @@ func (s *session) completeRecovery(task *state.TaskState) {
 
 func (s *session) processAttemptResult(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) error {
 	s.st.IgnoreBefore = nil
+	if res.provider != "" {
+		info.provider = res.provider
+	}
+	if res.model != "" {
+		info.model = res.model
+	}
+	if info.provider != "" {
+		task.Provider = info.provider
+	}
+	if info.model != "" {
+		task.Model = info.model
+	}
 	if res.fatalErr != nil {
 		task.Unrecoverable = true
 		task.Status = state.TaskFailed
