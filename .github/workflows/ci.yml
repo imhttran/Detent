@@ -6,21 +6,16 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify Go module (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS is the only platform with the verification sandbox.
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  verify-ubuntu:
+    name: Verify Go module (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -32,8 +27,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify
-        run: make verify
+      - name: Run platform-independent verification
+        run: make verify-linux
 
       - name: Check whitespace
         run: git diff --check
@@ -42,6 +37,37 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: coverage-${{ matrix.os }}
+          name: coverage-ubuntu-latest
           path: build/coverage.out
+          if-no-files-found: ignore
+
+  verify-macos:
+    name: Verify Go module (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # macOS is the only platform with the verification sandbox and Darwin
+      # TTY/process/filesystem behavior; the full gate runs on Ubuntu.
+      - name: Run macOS-specific verification
+        shell: bash
+        run: |
+          mkdir -p build
+          set -o pipefail
+          make verify-macos 2>&1 | tee build/macos-verify.log
+
+      - name: Publish macOS verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-verify-report
+          path: build/macos-verify.log
           if-no-files-found: ignore
