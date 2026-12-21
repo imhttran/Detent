@@ -1,0 +1,862 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/imhttran/Detent/internal/config"
+	"github.com/imhttran/Detent/internal/provider"
+	"github.com/imhttran/Detent/internal/skill"
+	"github.com/imhttran/Detent/internal/state"
+	"github.com/imhttran/Detent/internal/workspace"
+)
+
+type WorkflowFailedError struct {
+	WorkflowID string
+	Reason     string
+}
+
+func (e *WorkflowFailedError) Error() string {
+	return fmt.Sprintf("workflow %s failed: %s", e.WorkflowID, printable(e.Reason))
+}
+
+type RunOptions struct {
+	Request    string
+	Provider   string
+	MockScript string
+	Faults     []state.FaultSpec
+}
+
+type ProviderFactory func(cfg provider.Config, st *state.State) (provider.TaskProvider, error)
+
+type VerifierFactory func(ws *workspace.Workspace) (Verifier, error)
+
+type Engine struct {
+	RepoRoot            string
+	VarRoot             string
+	SkillsRoot          string
+	Target              config.Target
+	Config              provider.Config
+	Runner              workspace.Runner
+	Clock               func() time.Time
+	Prompter            Prompter
+	ProviderFor         ProviderFactory
+	VerifierFor         VerifierFactory
+	MockFallbackEnabled bool
+	VerifyTimeout       time.Duration
+}
+
+func (e *Engine) now() time.Time {
+	if e.Clock != nil {
+		return e.Clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (e *Engine) runner() workspace.Runner {
+	if e.Runner != nil {
+		return e.Runner
+	}
+	return workspace.ExecRunner{}
+}
+
+func (e *Engine) prompter() Prompter {
+	if e.Prompter != nil {
+		return e.Prompter
+	}
+	return NewTerminalPrompter()
+}
+
+func (e *Engine) providerFor(cfg provider.Config, st *state.State) (provider.TaskProvider, error) {
+	if e.ProviderFor != nil {
+		return e.ProviderFor(cfg, st)
+	}
+	switch st.Provider {
+	case provider.ProviderClaude:
+		return &provider.Claude{Config: cfg, Runner: e.runner()}, nil
+	case provider.ProviderMock:
+		script, err := provider.LoadMockScript(st.MockScript)
+		if err != nil {
+			return nil, err
+		}
+		return &provider.Mock{Script: script}, nil
+	default:
+		return nil, fmt.Errorf("workflow: unknown provider %q", st.Provider)
+	}
+}
+
+func (e *Engine) skillsRoot() string {
+	if e.SkillsRoot != "" {
+		return e.SkillsRoot
+	}
+	return e.RepoRoot
+}
+
+func (e *Engine) policy() workspace.Policy {
+	return workspace.NewPolicy(e.Target.ProtectedPaths, e.Target.AuthorizedWriteScopes)
+}
+
+func (e *Engine) verifierFor(ws *workspace.Workspace) (Verifier, error) {
+	if e.VerifierFor != nil {
+		return e.VerifierFor(ws)
+	}
+	return NewSandboxVerifier(ws, e.VerifyTimeout, e.Target.Verification)
+}
+
+func (e *Engine) config() provider.Config {
+	cfg := e.Config.WithDefaults()
+	cfg.Root = e.RepoRoot
+	cfg.VarRoot = e.VarRoot
+	return cfg
+}
+
+// configFor returns the effective provider configuration for a workflow. Role
+// bindings persisted on the state take precedence so resumed workflows keep
+// the provider/model selected when they started.
+func (e *Engine) configFor(st *state.State) provider.Config {
+	cfg := e.config()
+	if st != nil {
+		if st.PrimaryProvider != "" {
+			cfg.PrimaryProvider = st.PrimaryProvider
+		}
+		if st.PrimaryModel != "" {
+			cfg.PrimaryModel = st.PrimaryModel
+		}
+		if st.FallbackProvider != "" {
+			cfg.FallbackProvider = st.FallbackProvider
+		}
+		if st.FallbackModel != "" {
+			cfg.FallbackModel = st.FallbackModel
+		}
+		if st.FallbackConfigEnabled != nil {
+			cfg.FallbackEnabled = *st.FallbackConfigEnabled
+		}
+	}
+	return cfg
+}
+
+func (e *Engine) attemptIdentity(st *state.State, profile string) (string, string) {
+	if st != nil && st.Provider == provider.ProviderMock {
+		return provider.ProviderMock, "mock"
+	}
+	cfg := e.configFor(st)
+	b, err := cfg.Binding(profile)
+	if err != nil {
+		if st != nil {
+			return st.Provider, ""
+		}
+		return "", ""
+	}
+	return b.Provider, b.Model
+}
+
+func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error) {
+	if strings.TrimSpace(opts.Request) == "" {
+		return nil, fmt.Errorf("workflow: request must not be empty")
+	}
+	if opts.Provider == "" {
+		opts.Provider = provider.ProviderClaude
+	}
+	if opts.Provider != provider.ProviderClaude && opts.Provider != provider.ProviderMock {
+		return nil, fmt.Errorf("workflow: unknown provider %q (use claude or mock)", opts.Provider)
+	}
+	if opts.Provider == provider.ProviderMock && strings.TrimSpace(opts.MockScript) == "" {
+		return nil, fmt.Errorf("workflow: --mock-script is required for the mock provider")
+	}
+	if opts.Provider == provider.ProviderClaude && strings.TrimSpace(opts.MockScript) != "" {
+		return nil, fmt.Errorf("workflow: --mock-script cannot be used with the claude provider")
+	}
+	for _, f := range opts.Faults {
+		if err := ValidateFaultSpec(f); err != nil {
+			return nil, err
+		}
+	}
+	if err := skill.ValidateTree(e.skillsRoot()); err != nil {
+		return nil, err
+	}
+	if err := e.policy().ValidateAuthorizedScopes(); err != nil {
+		return nil, err
+	}
+	cfg := e.config()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("workflow: %w", err)
+	}
+	var fallbackEnabled bool
+	if opts.Provider == provider.ProviderClaude {
+		fb, err := provider.RequirePreflight(ctx, e.runner(), cfg)
+		if err != nil {
+			return nil, err
+		}
+		fallbackEnabled = fb
+	} else {
+		fallbackEnabled = e.MockFallbackEnabled && cfg.FallbackEnabled
+	}
+	mockScript := ""
+	if opts.MockScript != "" {
+		abs, err := filepath.Abs(opts.MockScript)
+		if err != nil {
+			return nil, err
+		}
+		mockScript = abs
+	}
+	now := e.now()
+	id, err := state.NewID(now)
+	if err != nil {
+		return nil, err
+	}
+	store := state.NewStore(e.VarRoot, id)
+	origin := state.OriginRealProvider
+	if opts.Provider == provider.ProviderMock {
+		origin = state.OriginMock
+	}
+	st := state.NewState(id, opts.Request, opts.Provider, origin, now)
+	st.PrimaryProvider = cfg.PrimaryProvider
+	st.PrimaryModel = cfg.PrimaryModel
+	st.FallbackProvider = cfg.FallbackProvider
+	st.FallbackModel = cfg.FallbackModel
+	fallbackConfigEnabled := cfg.FallbackEnabled
+	st.FallbackConfigEnabled = &fallbackConfigEnabled
+	st.MockScript = mockScript
+	st.FallbackEnabled = fallbackEnabled
+	st.Faults = append([]state.FaultSpec{}, opts.Faults...)
+	st.Brownfield = detectBrownfield(e.RepoRoot, opts.Request, e.Target.BrownfieldPaths)
+	for _, spec := range SeedTaskSpecs(st.Brownfield) {
+		st.Tasks = append(st.Tasks, state.TaskState{Spec: spec, Status: state.TaskPending, Revision: st.PlanRevision})
+	}
+	assignFaults(st)
+
+	prov, err := e.providerFor(cfg, st)
+	if err != nil {
+		return nil, err
+	}
+	fpBefore, err := workspace.SourceFingerprint(e.RepoRoot)
+	if err != nil {
+		return nil, err
+	}
+	ws, err := workspace.Create(e.RepoRoot, e.VarRoot, id)
+	if err != nil {
+		return nil, err
+	}
+	fpAfter, err := workspace.SourceFingerprint(e.RepoRoot)
+	if err != nil {
+		return nil, err
+	}
+	if fpBefore != fpAfter {
+		_ = os.RemoveAll(ws.Dir)
+		_ = os.RemoveAll(ws.GitDir)
+		return nil, fmt.Errorf("workflow: source repository changed while creating the isolated workspace")
+	}
+	st.SourceFingerprint = fpBefore
+	st.Baseline = ws.Baseline
+	st.WarmPending = true
+	unlock, err := store.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := store.Save(st); err != nil {
+		return nil, err
+	}
+	ev, err := state.OpenEvents(store.EventsPath(), e.Clock)
+	if err != nil {
+		return nil, err
+	}
+	defer ev.Close()
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, now: e.now}
+	workflowProvider := st.Provider
+	if opts.Provider == provider.ProviderClaude {
+		if b, berr := cfg.Binding(provider.ProfilePrimary); berr == nil {
+			workflowProvider = b.Provider
+		}
+	}
+	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "started", st.Origin, map[string]any{
+		"provider":          workflowProvider,
+		"adapter":           st.Provider,
+		"primary_provider":  cfg.PrimaryProvider,
+		"primary_model":     cfg.PrimaryModel,
+		"fallback_provider": cfg.FallbackProvider,
+		"fallback_model":    cfg.FallbackModel,
+		"fallback_enabled":  st.FallbackEnabled,
+		"brownfield":        st.Brownfield,
+		"plan_revision":     st.PlanRevision,
+	})
+	verifier, err := e.verifierFor(ws)
+	if err != nil {
+		return s.st, s.failWorkflow("create verifier: " + err.Error())
+	}
+	s.verifier = verifier
+	if err := s.warmAndBaseline(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return s.stop(ctx)
+		}
+		return s.st, err
+	}
+	return s.run(ctx)
+}
+
+// warmAndBaseline runs before any provider dispatch, on the unmodified
+// workspace.
+func (s *session) warmAndBaseline(ctx context.Context) error {
+	if err := s.verifier.Warm(ctx); err != nil {
+		if ctx.Err() != nil {
+			return context.Canceled
+		}
+		return s.failWorkflow("baseline verification warm-up failed: " + err.Error())
+	}
+	if err := s.ensureBaseline(ctx); err != nil {
+		return err
+	}
+	nested, err := s.ws.NestedRepos()
+	if err != nil {
+		return err
+	}
+	if len(nested) > 0 {
+		return s.failWorkflow("unsupported target: warm-up or baseline created a nested Git repository at " + nested[0])
+	}
+	s.st.WarmPending = false
+	return s.save()
+}
+
+// reopenFailedTasks permits governed recovery of a failed workflow only when
+// every failed task still has an unconsumed attempt within its existing budget.
+// Attempt counts, approvals, artifacts, checkpoints, and history are unchanged.
+func reopenFailedTasks(st *state.State) ([]*state.TaskState, error) {
+	if st.Pending != nil {
+		return nil, fmt.Errorf("workflow %s has a pending checkpoint; cannot reopen failed state", st.ID)
+	}
+	var failed []*state.TaskState
+	for i := range st.Tasks {
+		if st.Tasks[i].Status == state.TaskFailed {
+			failed = append(failed, &st.Tasks[i])
+		}
+	}
+	if len(failed) == 0 {
+		return nil, fmt.Errorf("workflow %s failed without a recoverable task; start a new workflow", st.ID)
+	}
+	for _, t := range failed {
+		if t.Unrecoverable {
+			return nil, fmt.Errorf("workflow %s cannot resume: task %s failed a non-recoverable policy, security, or limit check; start a new workflow", st.ID, t.Spec.Key)
+		}
+		if t.Attempts >= t.Spec.MaxAttempts {
+			return nil, fmt.Errorf("workflow %s cannot resume: task %s exhausted its attempt budget (%d/%d); start a new workflow", st.ID, t.Spec.Key, t.Attempts, t.Spec.MaxAttempts)
+		}
+	}
+	for _, t := range failed {
+		if t.LastError != "" {
+			described := false
+			for _, f := range t.Feedback {
+				if f == t.LastError {
+					described = true
+					break
+				}
+			}
+			if !described {
+				t.Feedback = append(t.Feedback, t.LastError)
+			}
+		}
+		t.LastError = ""
+		t.Status = state.TaskPending
+	}
+	return failed, nil
+}
+
+// lockExisting locks a workflow without creating state for an unknown id.
+func lockExisting(store *state.Store) (func(), error) {
+	if _, err := os.Stat(store.StatePath()); err != nil {
+		return nil, fmt.Errorf("workflow: %w", err)
+	}
+	return store.Lock()
+}
+
+func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
+	if err := skill.ValidateTree(e.skillsRoot()); err != nil {
+		return nil, err
+	}
+	if err := e.policy().ValidateAuthorizedScopes(); err != nil {
+		return nil, err
+	}
+	store := state.NewStore(e.VarRoot, id)
+	unlock, err := lockExisting(store)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	st, err := store.Load()
+	if err != nil {
+		return nil, err
+	}
+	if st.Status == state.StatusCompleted {
+		return st, fmt.Errorf("workflow %s is already completed", id)
+	}
+	// Older states recorded no role bindings, and the built-in primary and
+	// fallback have since swapped: defaulting them would silently rebind.
+	if st.Provider == provider.ProviderClaude && (st.PrimaryProvider == "" || st.PrimaryModel == "" || st.FallbackProvider == "" || st.FallbackModel == "") {
+		return st, fmt.Errorf("workflow %s predates saved provider bindings and cannot be resumed: finish it with the Detent version that started it, or start a new run", id)
+	}
+	prevStatus := st.Status
+	recoveryMode := ""
+	var reopenedTasks []*state.TaskState
+	if st.Status == state.StatusFailed {
+		var rerr error
+		reopenedTasks, rerr = reopenFailedTasks(st)
+		if rerr != nil {
+			return st, rerr
+		}
+		recoveryMode = "failed_task_retry"
+	}
+	for _, f := range st.Faults {
+		if err := ValidateFaultSpec(f); err != nil {
+			return st, err
+		}
+	}
+	cfg := e.configFor(st)
+	if err := cfg.Validate(); err != nil {
+		return st, fmt.Errorf("workflow: %w", err)
+	}
+	if st.Provider == provider.ProviderClaude {
+		fb, err := provider.RequirePreflight(ctx, e.runner(), cfg)
+		if err != nil {
+			return st, err
+		}
+		st.FallbackEnabled = fb
+	} else if st.Provider == provider.ProviderMock {
+		st.FallbackEnabled = e.MockFallbackEnabled && cfg.FallbackEnabled
+	} else {
+		return st, fmt.Errorf("workflow: unknown provider %q", st.Provider)
+	}
+	prov, err := e.providerFor(cfg, st)
+	if err != nil {
+		return st, err
+	}
+	ws, err := workspace.Open(e.RepoRoot, e.VarRoot, id, st.Baseline)
+	if err != nil {
+		return st, err
+	}
+	verifier, err := e.verifierFor(ws)
+	if err != nil {
+		return st, err
+	}
+	ev, err := state.OpenEvents(store.EventsPath(), e.Clock)
+	if err != nil {
+		return st, err
+	}
+	defer ev.Close()
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, verifier: verifier, now: e.now}
+	resumeDetail := map[string]any{"previous_status": string(prevStatus)}
+	if recoveryMode != "" {
+		resumeDetail["recovery"] = recoveryMode
+	}
+	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "resumed", st.Origin, resumeDetail)
+	for _, t := range reopenedTasks {
+		s.startRecovery(t, "resume", "failed_task_retry")
+	}
+	st.Status = state.StatusRunning
+	if err := s.recoverOnResume(); err != nil {
+		return st, err
+	}
+	// Warm runs unsandboxed, so it is repeated only if it never completed (state,
+	// unlike the cache marker, is not writable by sandboxed code).
+	prepare := s.ensureBaseline
+	if st.WarmPending {
+		prepare = s.warmAndBaseline
+	}
+	if _, err := os.Stat(s.baselineMarkerPath()); st.WarmPending || os.IsNotExist(err) {
+		if berr := prepare(ctx); berr != nil {
+			if errors.Is(berr, context.Canceled) {
+				return s.stop(ctx)
+			}
+			return s.st, berr
+		}
+	}
+	return s.run(ctx)
+}
+
+func detectBrownfield(root, request string, paths []string) bool {
+	lower := strings.ToLower(request)
+	if strings.Contains(lower, "brownfield") || strings.Contains(lower, "existing codebase") {
+		return true
+	}
+	for _, rel := range paths {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		info, err := os.Stat(full)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			return true
+		}
+		found := false
+		_ = filepath.WalkDir(full, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			found = true
+			return filepath.SkipAll
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func assignFaults(st *state.State) {
+	for i := range st.Faults {
+		f := &st.Faults[i]
+		if f.TaskKey != "" && st.Task(f.TaskKey) != nil {
+			continue
+		}
+		f.TaskKey = ""
+		for _, t := range st.Tasks {
+			if t.Spec.Skill == f.Skill {
+				f.TaskKey = t.Spec.Key
+				break
+			}
+		}
+	}
+}
+
+type attemptInfo struct {
+	key      string
+	skill    string
+	attempt  int
+	profile  string
+	origin   string
+	fault    string
+	revision int
+	mutating bool
+	provider string
+	model    string
+}
+
+type attemptResult struct {
+	info          attemptInfo
+	resp          *provider.Response
+	perr          *provider.Error
+	fatalErr      error
+	canceled      bool
+	releaseVerify *workspace.Result
+	releaseErr    error
+	ignoreRules   []string // .gitignore files the provider added or changed
+	provider      string
+	model         string
+	planted       []string // Claude settings found before provider launch
+}
+
+type session struct {
+	e        *Engine
+	store    *state.Store
+	ws       *workspace.Workspace
+	st       *state.State
+	ev       *state.EventLog
+	prov     provider.TaskProvider
+	verifier Verifier
+	now      func() time.Time
+	auditErr error
+	recovery int
+}
+
+func (s *session) save() error {
+	s.st.UpdatedAt = s.now()
+	return s.store.Save(s.st)
+}
+
+func (s *session) emit(actor, task string, attempt int, typ, outcome, origin string, detail map[string]any) {
+	if s.auditErr != nil {
+		return
+	}
+	_, err := s.ev.Append(state.Event{
+		Actor:    actor,
+		Workflow: s.st.ID,
+		Task:     task,
+		Attempt:  attempt,
+		Type:     typ,
+		Outcome:  outcome,
+		Origin:   origin,
+		Detail:   detail,
+	})
+	if err != nil {
+		s.auditErr = err
+	}
+}
+
+func (s *session) failWorkflow(reason string) error {
+	s.st.Status = state.StatusFailed
+	s.st.Pending = nil
+	_ = s.save()
+	s.emit(state.ActorEngine, "", 0, state.EventWorkflowFailed, "failed", s.st.Origin, map[string]any{"reason": reason})
+	return &WorkflowFailedError{WorkflowID: s.st.ID, Reason: reason}
+}
+
+func (s *session) completeWorkflow(subjectHash string) error {
+	s.st.Status = state.StatusCompleted
+	s.st.Pending = nil
+	if err := s.save(); err != nil {
+		return err
+	}
+	s.emit(state.ActorEngine, "", 0, state.EventWorkflowCompleted, "completed", s.st.Origin, map[string]any{
+		"plan_revision":        s.st.PlanRevision,
+		"release_subject_hash": subjectHash,
+	})
+	return nil
+}
+
+func (s *session) baselineMarkerPath() string {
+	return filepath.Join(s.ws.CacheDir, "baseline.ok")
+}
+
+// ensureBaseline proves the wrapper and sandboxed build work on the unmodified
+// workspace before any provider request is dispatched.
+func (s *session) ensureBaseline(ctx context.Context) error {
+	res, err := s.verifier.Baseline(ctx)
+	if ctx.Err() != nil || res.Canceled {
+		return context.Canceled
+	}
+	if err != nil || res.TimedOut || res.ExitCode != 0 {
+		output := tailOutput(res.Stdout, res.Stderr)
+		if err != nil {
+			output = err.Error()
+		}
+		command := commandString(s.e.Target.Verification.BaselineCommand())
+		s.emit(state.ActorEngine, "", 0, state.EventVerification, "failed", "", map[string]any{
+			"stage": "baseline-sandbox", "command": command,
+			"exit_code": res.ExitCode, "timed_out": res.TimedOut, "output": provider.RedactSecrets(output), "infrastructure_failure": true,
+		})
+		return s.failWorkflow("infrastructure failure: baseline sandbox verification failed: " + provider.RedactSecrets(output))
+	}
+	if err := os.MkdirAll(s.ws.CacheDir, 0o700); err != nil {
+		return fmt.Errorf("baseline marker dir: %w", err)
+	}
+	if err := os.WriteFile(s.baselineMarkerPath(), []byte(s.now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600); err != nil {
+		return fmt.Errorf("write baseline marker: %w", err)
+	}
+	s.emit(state.ActorEngine, "", 0, state.EventVerification, "passed", "", map[string]any{
+		"stage": "baseline-sandbox", "command": commandString(s.e.Target.Verification.BaselineCommand()),
+		"exit_code": 0, "duration_ms": res.Duration.Milliseconds(),
+	})
+	return nil
+}
+
+func (s *session) run(ctx context.Context) (*state.State, error) {
+	for {
+		if s.auditErr != nil {
+			return s.st, fmt.Errorf("workflow %s: audit log failed: %w", s.st.ID, s.auditErr)
+		}
+		if s.st.Status == state.StatusCompleted {
+			return s.st, nil
+		}
+		if ctx.Err() != nil {
+			return s.stop(ctx)
+		}
+		if s.st.Pending != nil {
+			if err := s.handlePending(ctx); err != nil {
+				if errors.Is(err, ErrAwaitingHuman) || errors.Is(err, ErrStopped) {
+					return s.st, err
+				}
+				if ctx.Err() != nil {
+					return s.stop(ctx)
+				}
+				return s.st, err
+			}
+			continue
+		}
+		ready := s.readyTasks()
+		if len(ready) == 0 {
+			return s.st, s.failWorkflow("no runnable tasks (dependency deadlock or missing release completion)")
+		}
+		batch := selectBatch(ready)
+		infos, err := s.prepareBatch(batch)
+		if err != nil {
+			return s.st, err
+		}
+		results := s.executeBatch(ctx, infos, batch)
+		if ctx.Err() != nil || anyCanceled(results) {
+			return s.stop(ctx)
+		}
+		var awaiting error
+		for i := range results {
+			if s.st.PlanRevision != infos[i].revision {
+				break
+			}
+			task := s.st.Task(infos[i].key)
+			if task == nil {
+				break
+			}
+			if err := s.processAttemptResult(ctx, task, infos[i], results[i]); err != nil {
+				if errors.Is(err, ErrAwaitingHuman) {
+					if awaiting == nil {
+						awaiting = err
+					}
+					continue
+				}
+				if errors.Is(err, ErrStopped) {
+					return s.st, err
+				}
+				if ctx.Err() != nil {
+					return s.stop(ctx)
+				}
+				return s.st, err
+			}
+			if s.st.Status == state.StatusCompleted {
+				return s.st, nil
+			}
+			if s.st.PlanRevision != infos[i].revision {
+				break
+			}
+		}
+		if awaiting != nil {
+			return s.st, awaiting
+		}
+	}
+}
+
+func (s *session) readyTasks() []*state.TaskState {
+	seedIncomplete := false
+	for i := range s.st.Tasks {
+		t := &s.st.Tasks[i]
+		if seedKeys[t.Spec.Key] && t.Status != state.TaskDone {
+			seedIncomplete = true
+			break
+		}
+	}
+	var ready []*state.TaskState
+	for i := range s.st.Tasks {
+		t := &s.st.Tasks[i]
+		if t.Status != state.TaskPending {
+			continue
+		}
+		if seedIncomplete && !seedKeys[t.Spec.Key] {
+			continue
+		}
+		depsOK := true
+		for _, dep := range t.Spec.DependsOn {
+			d := s.st.Task(dep)
+			if d == nil || d.Status != state.TaskDone {
+				depsOK = false
+				break
+			}
+		}
+		if depsOK {
+			ready = append(ready, t)
+		}
+	}
+	return ready
+}
+
+func selectBatch(ready []*state.TaskState) []*state.TaskState {
+	for _, t := range ready {
+		if t.Spec.Mutating || t.Spec.HighImpact {
+			return []*state.TaskState{t}
+		}
+	}
+	var batch []*state.TaskState
+	for _, t := range ready {
+		batch = append(batch, t)
+		if len(batch) == 2 {
+			break
+		}
+	}
+	return batch
+}
+
+func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) {
+	infos := make([]attemptInfo, 0, len(batch))
+	for _, task := range batch {
+		fallbackAttempt := task.FallbackUsed && task.Attempts >= task.Spec.MaxAttempts
+		if fallbackAttempt && task.Attempts >= task.Spec.MaxAttempts+1 {
+			task.Status = state.TaskFailed
+			task.LastError = "fallback attempt budget exhausted"
+			return nil, s.failWorkflow("task " + task.Spec.Key + " exhausted fallback attempt")
+		}
+		if fallbackAttempt && !s.st.FallbackEnabled {
+			task.Status = state.TaskFailed
+			task.LastError = "fallback is disabled or no current passing fallback preflight exists"
+			return nil, s.failWorkflow("task " + task.Spec.Key + " cannot run scheduled fallback: fallback is disabled or no current passing fallback preflight exists")
+		}
+		if !fallbackAttempt && task.Attempts >= task.Spec.MaxAttempts {
+			task.Status = state.TaskFailed
+			task.LastError = "attempt budget exhausted"
+			return nil, s.failWorkflow("task " + task.Spec.Key + " has no attempts remaining")
+		}
+		profile := provider.ProfilePrimary
+		if fallbackAttempt {
+			profile = provider.ProfileFallback
+		}
+		task.Attempts++
+		task.Status = state.TaskRunning
+		task.LastError = ""
+		s.st.Status = state.StatusRunning
+		origin := s.st.Origin
+		if origin == "" {
+			origin = state.OriginRealProvider
+		}
+		faultName := ""
+		if profile == provider.ProfilePrimary {
+			for i := range s.st.Faults {
+				f := &s.st.Faults[i]
+				if !f.Used && f.TaskKey == task.Spec.Key && f.Attempt == task.Attempts && f.Skill == task.Spec.Skill {
+					f.Used = true
+					faultName = f.Fault
+					origin = state.OriginControlledFault
+					break
+				}
+			}
+		}
+		info := attemptInfo{
+			key:      task.Spec.Key,
+			skill:    task.Spec.Skill,
+			attempt:  task.Attempts,
+			profile:  profile,
+			origin:   origin,
+			fault:    faultName,
+			revision: s.st.PlanRevision,
+			mutating: task.Spec.Mutating,
+		}
+		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
+		if faultName != "" {
+			info.provider, info.model = "controlled_fault", "controlled_fault"
+		}
+		if task.Spec.Mutating {
+			ignore, err := s.ws.IgnoreRules()
+			if err != nil {
+				return nil, err
+			}
+			s.st.IgnoreBefore = ignore
+		}
+		if err := s.save(); err != nil {
+			return nil, err
+		}
+		detail := map[string]any{
+			"skill": task.Spec.Skill, "profile": profile,
+			"provider": info.provider, "model": info.model, "plan_revision": info.revision,
+		}
+		if faultName != "" {
+			detail["injected_fault"] = faultName
+		}
+		s.emit(state.ActorEngine, task.Spec.Key, task.Attempts, state.EventTaskStarted, "started", origin, detail)
+		infos = append(infos, info)
+	}
+	return infos, nil
+}
+
+func (s *session) executeBatch(ctx context.Context, infos []attemptInfo, tasks []*state.TaskState) []attemptResult {
+	results := make([]attemptResult, len(infos))
+	var wg sync.WaitGroup
+	for i := range infos {
+		i := i
+		spec := tasks[i].Spec
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = s.executeAttempt(ctx, infos[i], spec)
+		}()
+	}
+	wg.Wait()
+	return results
+}
