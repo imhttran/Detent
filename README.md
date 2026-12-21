@@ -121,7 +121,7 @@ make build             # builds bin/detent
 ./bin/detent help
 ```
 
-`make setup` runs hooks, skills, and local config installation/validation. `make install-config` creates `.env` from the tracked `.env.example` only when missing, preserves any existing `.env`, sets permissions to `0600`, and never modifies global shell configuration. `.env` is gitignored; `.env.example` is tracked and contains no credentials. `make clean` removes build artifacts and preserves `var/` runtime data. No third-party Go dependencies are used, so `go.sum` is not required.
+`make setup` runs hooks, skills, and local config installation/validation. `make install-hooks` sets repository-local `core.hooksPath=.githooks` without changing global Git configuration. `make install-config` creates `.env` from the tracked `.env.example` only when missing, preserves any existing `.env`, sets permissions to `0600`, and never modifies global shell configuration. `.env` is gitignored; `.env.example` is tracked and contains no credentials. `make clean` removes build artifacts and preserves `var/` runtime data. No third-party Go dependencies are used, so `go.sum` is not required.
 
 ## Target repository configuration
 
@@ -388,7 +388,7 @@ make clean           # remove build outputs; preserve var/
 git diff --check
 ```
 
-- Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify`.
+- Pre-commit checks only the staged index for whitespace errors, conflict markers, staged Go formatting (`gofmt`), and staged shell script syntax without modifying or restaging files; pre-push runs `make verify`. See [Git Workflow](docs/GIT-WORKFLOW.md#git-hooks).
 - GitHub Actions verifies the standalone Go module on Ubuntu and macOS without provider credentials; the macOS-only end-to-end sandbox test skips on Ubuntu.
 - Never claim real-provider execution unless it was actually performed; label mock and controlled-fault runs as such.
 
