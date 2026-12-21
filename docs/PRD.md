@@ -89,7 +89,7 @@ The target repository is the current working directory; runtime state lives in i
 
 ### FR-9 Skills and operations
 
-- Canonical skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`.
+- Canonical lifecycle skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`. The additional operator-invocation workflow skill `project-pickup` selects, claims, implements, verifies, and opens a pull request for one eligible GitHub Project issue without adding engine or scheduler behavior.
 - Makefile provides build, run, format, lint, test, race, coverage, verify, clean, install-hooks, install-skills, verify-skills, test-scripts, setup, preflight, and smoke targets.
 - Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`.
 - CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge.

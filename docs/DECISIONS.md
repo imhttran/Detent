@@ -16,8 +16,9 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D10 | Separate bundled skills location for orchestrating external targets                       | Accepted (implemented)                                       |
 | D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
-| D13 | Workspace hardening against target and agent content                                    | Accepted (implemented)                                       |
-| D14 | macOS verification runs locally; macOS CI is on demand and for releases                 | Accepted (implemented)                                       |
+| D13 | Workspace hardening against target and agent content                                      | Accepted (implemented)                                       |
+| D14 | macOS verification runs locally; macOS CI is on demand and for releases                   | Accepted (implemented)                                       |
+| D15 | Skill-only GitHub Project pickup workflow (Phase 1)                                       | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -106,3 +107,10 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Decision:** Ubuntu CI is mandatory for every pull request. macOS verification (`make verify-macos`) runs in the pre-push hook on Macs and must be recorded against the final pull request head before merge; macOS CI runs only on demand (`workflow_dispatch`) and for release tags.
 - **Rationale:** GitHub-hosted macOS runners have long and unpredictable allocation delays, and the macOS-only checks run in under a minute on a developer Mac. No test, gate, or sandbox restriction is removed.
 - **Consequences:** The macOS gate is an author attestation, not a server-enforced check, so it depends on reviewers comparing the recorded SHA with the pull request head. Ruleset changes are an operator action (see `docs/GIT-WORKFLOW.md`).
+
+## D15: Skill-only GitHub Project pickup workflow (Phase 1)
+
+- **Context:** Automating backlog execution without adding a scheduler, polling service, dispatcher, or Go engine change requires a defined coding-agent workflow over the existing GitHub Project.
+- **Decision:** Add `.agents/skills/project-pickup/SKILL.md` and its `.claude/skills/project-pickup` relative symlink as an operator-invocation workflow skill with Preview, Pickup, and Resume modes. It discovers the repository-linked GitHub Project and its field, status, and priority identifiers at runtime, selects one eligible `Ready` issue deterministically (priority, oldest creation date, then issue number), revalidates and claims it with project status `In progress` plus assignment, works in an isolated branch and worktree using the existing lifecycle skills and verification gates, and opens a linked pull request with project status `In review`. It does not add engine code, a scheduler, polling, a dispatcher, or GitHub Project configuration changes; claiming is not atomic across concurrent agents.
+- **Rationale:** Delivers Phase 1 backlog pickup with existing GitHub authentication and repository gates while keeping orchestration deterministic and the change surface small.
+- **Consequences:** Concurrent invocations can race between revalidation and claim; operators must handle blocked escalation manually because the project has no blocked status option; priority may require the issue-body fallback while the project Priority field is unset; engine-level GitHub integration remains deferred (D12).

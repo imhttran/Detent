@@ -9,7 +9,7 @@ esac
 test_dir=$(CDPATH= cd "$test_dir" && pwd)
 install_script=$test_dir/install-skills.sh
 
-CANONICAL_SKILLS="requirements architecture planning implementation testing documentation review release"
+CANONICAL_SKILLS="requirements architecture planning implementation testing documentation review release project-pickup"
 
 tmp_root=$(mktemp -d "${TMPDIR:-/tmp}/install-skills-test.XXXXXX")
 cleanup() {
@@ -178,7 +178,7 @@ snapshot_tree() {
 new_fixture
 f=$fixture
 expect_success "fresh install succeeds" "$f"
-assert_true "fresh install creates all eight relative symlinks" assert_installed_links "$f"
+assert_true "fresh install creates all nine relative symlinks" assert_installed_links "$f"
 
 # Repeated installation.
 before_meta=$(existing_metadata "$f")

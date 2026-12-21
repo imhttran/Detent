@@ -20,8 +20,8 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 ## 3. Lifecycle skills and independent review
 
-- Canonical skills and shared rules live at `.agents/skills/<name>/SKILL.md` and `.agents/skills/CONTRACT.md`. The eight skills are `requirements`, `architecture`, `planning`, `implementation`, `testing`, `review`, `documentation`, `release`.
-- `.claude/skills/<name>` are relative symlinks to canonical directories. Never duplicate skill content or add skills outside the canonical eight. Read applicable skills first. `make install-skills` creates missing symlinks idempotently without overwriting conflicts; `make verify-skills` validates canonical skills, symlinks, and `CLAUDE.md` read-only.
+- Canonical lifecycle skills and shared rules live at `.agents/skills/<name>/SKILL.md` and `.agents/skills/CONTRACT.md`. The eight lifecycle task skills are `requirements`, `architecture`, `planning`, `implementation`, `testing`, `review`, `documentation`, `release`. The only additional canonical skill is the operator-invocation workflow skill `project-pickup` (select, claim, implement, verify, and submit one GitHub Project issue through these workflows; it is not a lifecycle task skill and adds no scheduler, polling, dispatcher, or engine change).
+- `.claude/skills/<name>` are relative symlinks to canonical directories. Never duplicate skill content or add skills outside this set. Read applicable skills first. `make install-skills` creates missing symlinks idempotently without overwriting conflicts; `make verify-skills` validates canonical skills, symlinks, and `CLAUDE.md` read-only.
 - EGM or another external reviewer is optional, read-only independent review; it is not a runtime dependency. Do not install, port, embed, or invoke EGM internals as part of Detent, and do not couple approvals to EGM. Each provider task runs in a fresh context; same-context review is self-review and never labeled independent. Report provenance honestly.
 - Material architectural changes require an independent review before release/merge. Record accepted trade-offs in `docs/DECISIONS.md`.
 
