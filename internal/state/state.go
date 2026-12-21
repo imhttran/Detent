@@ -142,6 +142,10 @@ type State struct {
 	ID                string `json:"id"`
 	Request           string `json:"request"`
 	Provider          string `json:"provider"`
+	PrimaryProvider   string `json:"primary_provider,omitempty"`
+	PrimaryModel      string `json:"primary_model,omitempty"`
+	FallbackProvider  string `json:"fallback_provider,omitempty"`
+	FallbackModel     string `json:"fallback_model,omitempty"`
 	MockScript        string `json:"mock_script,omitempty"`
 	Origin            string `json:"origin"`
 	Status            Status `json:"status"`
@@ -154,17 +158,19 @@ type State struct {
 	IgnoreBefore    map[string]string `json:"ignore_before"`
 	Brownfield      bool              `json:"brownfield,omitempty"`
 	FallbackEnabled bool              `json:"fallback_enabled,omitempty"`
-	PlanDigest      string            `json:"plan_digest,omitempty"`
-	PlanUpstream    map[string]string `json:"plan_upstream,omitempty"`
-	CandidatePlan   []TaskSpec        `json:"candidate_plan,omitempty"`
-	CreatedAt       time.Time         `json:"created_at"`
-	UpdatedAt       time.Time         `json:"updated_at"`
-	Tasks           []TaskState       `json:"tasks"`
-	Approvals       []Approval        `json:"approvals"`
-	Clarifications  []Clarification   `json:"clarifications"`
-	Artifacts       []ArtifactRef     `json:"artifacts"`
-	Pending         *Pending          `json:"pending,omitempty"`
-	Faults          []FaultSpec       `json:"faults,omitempty"`
+	// FallbackConfigEnabled records the configured fallback setting from workflow start.
+	FallbackConfigEnabled *bool             `json:"fallback_config_enabled,omitempty"`
+	PlanDigest            string            `json:"plan_digest,omitempty"`
+	PlanUpstream          map[string]string `json:"plan_upstream,omitempty"`
+	CandidatePlan         []TaskSpec        `json:"candidate_plan,omitempty"`
+	CreatedAt             time.Time         `json:"created_at"`
+	UpdatedAt             time.Time         `json:"updated_at"`
+	Tasks                 []TaskState       `json:"tasks"`
+	Approvals             []Approval        `json:"approvals"`
+	Clarifications        []Clarification   `json:"clarifications"`
+	Artifacts             []ArtifactRef     `json:"artifacts"`
+	Pending               *Pending          `json:"pending,omitempty"`
+	Faults                []FaultSpec       `json:"faults,omitempty"`
 }
 
 func NewState(id, request, provider, origin string, now time.Time) *State {

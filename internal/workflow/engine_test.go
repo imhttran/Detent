@@ -305,6 +305,96 @@ func TestDownstreamClarificationResetsRequirementsAttemptBudget(t *testing.T) {
 	}
 }
 
+func TestProviderBindingsPersistForResume(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
+	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, true)
+	st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if st.PrimaryProvider != provider.ProviderClaude || st.PrimaryModel != "sonnet" ||
+		st.FallbackProvider != provider.ProviderOllama || st.FallbackModel != "deepseek-test" {
+		t.Fatalf("provider bindings were not persisted: %+v", st)
+	}
+	if st.FallbackConfigEnabled == nil || !*st.FallbackConfigEnabled {
+		t.Fatalf("configured fallback flag was not persisted: %+v", st)
+	}
+	resumed := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, true)
+	resumed.Config.PrimaryProvider = provider.ProviderOllama
+	resumed.Config.PrimaryModel = "changed-primary"
+	resumed.Config.FallbackProvider = provider.ProviderClaude
+	resumed.Config.FallbackModel = "changed-fallback"
+	resumed.Config.FallbackEnabled = false
+	cfg := resumed.configFor(st)
+	if cfg.PrimaryProvider != provider.ProviderClaude || cfg.PrimaryModel != "sonnet" ||
+		cfg.FallbackProvider != provider.ProviderOllama || cfg.FallbackModel != "deepseek-test" || !cfg.FallbackEnabled {
+		t.Fatalf("resume config did not use persisted bindings: %+v", cfg)
+	}
+	disabled := false
+	stDisabled := *st
+	stDisabled.FallbackConfigEnabled = &disabled
+	resumed.Config.FallbackEnabled = true
+	if resumed.configFor(&stDisabled).FallbackEnabled {
+		t.Fatalf("resume config ignored persisted fallback disablement")
+	}
+	stCopy := *st
+	stCopy.Provider = provider.ProviderClaude
+	primaryProvider, primaryModel := resumed.attemptIdentity(&stCopy, provider.ProfilePrimary)
+	fallbackProvider, fallbackModel := resumed.attemptIdentity(&stCopy, provider.ProfileFallback)
+	if primaryProvider != provider.ProviderClaude || primaryModel != "sonnet" ||
+		fallbackProvider != provider.ProviderOllama || fallbackModel != "deepseek-test" {
+		t.Fatalf("attempt identity did not use persisted bindings: %s/%s %s/%s", primaryProvider, primaryModel, fallbackProvider, fallbackModel)
+	}
+}
+
+func TestScheduledFallbackRequiresEnabledFallback(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	eng := newTestEngine(t, repo, varRoot, &scriptedProvider{}, &fakeVerifier{}, nil, false)
+	st := state.NewState("wf-scheduled-fallback", "Build it.", provider.ProviderMock, state.OriginMock, time.Now().UTC())
+	st.Status = state.StatusRunning
+	st.Baseline = "baseline"
+	st.PlanRevision = 1
+	st.FallbackEnabled = false
+	disabled := false
+	st.FallbackConfigEnabled = &disabled
+	st.Tasks = []state.TaskState{{
+		Spec:   state.TaskSpec{Key: "review", Title: "Review", Skill: "review", Objective: "do it", MaxAttempts: 2},
+		Status: state.TaskPending, Attempts: 2, FallbackUsed: true, Revision: 1,
+	}}
+	store := state.NewStore(varRoot, st.ID)
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := state.OpenEvents(store.EventsPath(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+	s := &session{e: eng, store: store, st: st, ev: ev, now: func() time.Time { return time.Now().UTC() }}
+	if _, err := s.prepareBatch([]*state.TaskState{&st.Tasks[0]}); err == nil || !strings.Contains(err.Error(), "scheduled fallback") {
+		t.Fatalf("expected scheduled fallback rejection, got %v", err)
+	}
+	if st.Tasks[0].Status != state.TaskFailed {
+		t.Fatalf("task status = %s, want failed", st.Tasks[0].Status)
+	}
+}
+
+func TestResumeRefusesWorkflowWithoutRoleBindings(t *testing.T) {
+	varRoot := t.TempDir()
+	eng := newTestEngine(t, setupRepo(t), varRoot, &scriptedProvider{}, &fakeVerifier{}, nil, false)
+	st := state.NewState("wf-legacy", "Build it.", provider.ProviderClaude, state.OriginRealProvider, time.Now().UTC())
+	st.Status = state.StatusStopped
+	if err := state.NewStore(varRoot, st.ID).Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Resume(context.Background(), st.ID); err == nil || !strings.Contains(err.Error(), "predates saved provider bindings") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestRetryAndFallback(t *testing.T) {
 	t.Run("retry then success", func(t *testing.T) {
 		repo := setupRepo(t)
@@ -339,6 +429,9 @@ func TestRetryAndFallback(t *testing.T) {
 		}
 		if m.MTTRSeconds == nil || m.TaskSuccessRate == nil || *m.TaskSuccessRate != 1 {
 			t.Fatalf("missing mttr/task success: %+v", m)
+		}
+		if m.AttemptsByProvider[provider.ProviderMock] == 0 {
+			t.Fatalf("missing provider attribution in metrics: %+v", m.AttemptsByProvider)
 		}
 	})
 
@@ -396,6 +489,28 @@ func TestRetryAndFallback(t *testing.T) {
 		}
 		if st.Task("impl").Attempts != 2 || eventCount(readEvents(t, varRoot, st.ID), state.EventFallback) != 0 {
 			t.Fatalf("unexpected retry/fallback state: attempts=%d", st.Task("impl").Attempts)
+		}
+	})
+
+	t.Run("config fallback disabled disables mock fallback", func(t *testing.T) {
+		repo := setupRepo(t)
+		varRoot := t.TempDir()
+		plan := standardPlan(2, 2)
+		std := standardHandler(plan)
+		prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
+			if req.TaskKey == "impl" {
+				return provider.Response{}, &provider.Error{Kind: provider.ErrUnavailable, Message: "service unavailable"}
+			}
+			return std(ctx, req)
+		}}
+		eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, true)
+		eng.Config.FallbackEnabled = false
+		st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+		if err == nil || st.Status != state.StatusFailed {
+			t.Fatalf("expected failure with fallback disabled by config, err=%v status=%s", err, st.Status)
+		}
+		if st.Task("impl").Attempts != 2 || eventCount(readEvents(t, varRoot, st.ID), state.EventFallback) != 0 {
+			t.Fatalf("config-disabled fallback ran: attempts=%d", st.Task("impl").Attempts)
 		}
 	})
 
@@ -650,6 +765,9 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 		for _, e := range evs {
 			if e.Task == "impl" && e.Origin == state.OriginControlledFault {
 				sawControlled = true
+				if e.Type == state.EventTaskStarted && (e.Detail["provider"] != "controlled_fault" || e.Detail["model"] != "controlled_fault") {
+					t.Fatalf("controlled fault attempt attributed to provider/model: %+v", e.Detail)
+				}
 			}
 		}
 		if !sawControlled {

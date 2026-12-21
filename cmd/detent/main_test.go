@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/state"
 )
 
@@ -43,7 +44,70 @@ func seedPendingDesign(t *testing.T, root, id string) (*state.Store, *state.Stat
 	return store, st
 }
 
+func TestEngineForHonorsTrustedConfigDir(t *testing.T) {
+	for _, key := range []string{
+		"DETENT_PRIMARY_PROVIDER", "DETENT_PRIMARY_MODEL",
+		"DETENT_FALLBACK_PROVIDER", "DETENT_FALLBACK_MODEL",
+		"DETENT_FALLBACK_ENABLED", "DETENT_CLAUDE_BIN", "DETENT_OLLAMA_BIN",
+		"DETENT_TASK_TIMEOUT", "DETENT_MAX_TURNS",
+	} {
+		t.Setenv(key, "")
+	}
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte("DETENT_PRIMARY_PROVIDER=claude\nDETENT_PRIMARY_MODEL=config-dir-model\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DETENT_CONFIG_DIR", configDir)
+	detentRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DETENT_HOME", detentRoot)
+	target := t.TempDir()
+	targetConfig := `{"verification":{"verify":["/bin/true"],"verify_all":["/bin/true"]},"authorized_write_scopes":["README.md"]}`
+	if err := os.WriteFile(filepath.Join(target, "detent.json"), []byte(targetConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(target)
+	eng, err := engineFor(provider.Overrides{})
+	if err != nil {
+		t.Fatalf("engineFor: %v", err)
+	}
+	if eng.Config.PrimaryProvider != provider.ProviderClaude || eng.Config.PrimaryModel != "config-dir-model" {
+		t.Fatalf("engine did not honor DETENT_CONFIG_DIR: %+v", eng.Config)
+	}
+}
+
+func TestPreflightRejectsInvalidProviderOverride(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	t.Chdir(t.TempDir())
+	if code := run([]string{"preflight", "--primary-provider", "bogus"}); code == 0 {
+		t.Fatalf("preflight accepted invalid provider override")
+	}
+	if code := run([]string{"preflight", "--primary-provider", "claude", "--primary-model", "bad model"}); code == 0 {
+		t.Fatalf("preflight accepted invalid model override")
+	}
+}
+
+func TestDecisionDoesNotDependOnProviderConfig(t *testing.T) {
+	t.Setenv("DETENT_PRIMARY_PROVIDER", "typo")
+	t.Setenv("DETENT_FALLBACK_ENABLED", "not-a-bool")
+	configDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte("DETENT_PRIMARY_PROVIDER=typo\nDETENT_FALLBACK_ENABLED=not-a-bool\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DETENT_CONFIG_DIR", configDir)
+	root := t.TempDir()
+	t.Chdir(root)
+	seedPendingDesign(t, root, "wf-invalid-config")
+	base := []string{"approve", "wf-invalid-config", "--kind", "design", "--revision", "1", "--subject-hash", "subject-hash-1", "--token", "token-123"}
+	if code := run(base); code != 0 {
+		t.Fatalf("approve with invalid provider config exit code = %d, want 0", code)
+	}
+}
+
 func TestApproveAndRejectCommands(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
 	root := t.TempDir()
 	t.Chdir(root)
 	store, _ := seedPendingDesign(t, root, "wf-approve")

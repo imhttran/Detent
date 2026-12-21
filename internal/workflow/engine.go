@@ -112,16 +112,50 @@ func (e *Engine) verifierFor(ws *workspace.Workspace) (Verifier, error) {
 }
 
 func (e *Engine) config() provider.Config {
-	cfg := e.Config
+	cfg := e.Config.WithDefaults()
 	cfg.Root = e.RepoRoot
 	cfg.VarRoot = e.VarRoot
-	if cfg.Timeout == 0 {
-		cfg.Timeout = 15 * time.Minute
-	}
-	if cfg.MaxTurns == 0 {
-		cfg.MaxTurns = 50
+	return cfg
+}
+
+// configFor returns the effective provider configuration for a workflow. Role
+// bindings persisted on the state take precedence so resumed workflows keep
+// the provider/model selected when they started.
+func (e *Engine) configFor(st *state.State) provider.Config {
+	cfg := e.config()
+	if st != nil {
+		if st.PrimaryProvider != "" {
+			cfg.PrimaryProvider = st.PrimaryProvider
+		}
+		if st.PrimaryModel != "" {
+			cfg.PrimaryModel = st.PrimaryModel
+		}
+		if st.FallbackProvider != "" {
+			cfg.FallbackProvider = st.FallbackProvider
+		}
+		if st.FallbackModel != "" {
+			cfg.FallbackModel = st.FallbackModel
+		}
+		if st.FallbackConfigEnabled != nil {
+			cfg.FallbackEnabled = *st.FallbackConfigEnabled
+		}
 	}
 	return cfg
+}
+
+func (e *Engine) attemptIdentity(st *state.State, profile string) (string, string) {
+	if st != nil && st.Provider == provider.ProviderMock {
+		return provider.ProviderMock, "mock"
+	}
+	cfg := e.configFor(st)
+	b, err := cfg.Binding(profile)
+	if err != nil {
+		if st != nil {
+			return st.Provider, ""
+		}
+		return "", ""
+	}
+	return b.Provider, b.Model
 }
 
 func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error) {
@@ -152,6 +186,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		return nil, err
 	}
 	cfg := e.config()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("workflow: %w", err)
+	}
 	var fallbackEnabled bool
 	if opts.Provider == provider.ProviderClaude {
 		fb, err := provider.RequirePreflight(ctx, e.runner(), cfg)
@@ -160,7 +197,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		}
 		fallbackEnabled = fb
 	} else {
-		fallbackEnabled = e.MockFallbackEnabled
+		fallbackEnabled = e.MockFallbackEnabled && cfg.FallbackEnabled
 	}
 	mockScript := ""
 	if opts.MockScript != "" {
@@ -181,6 +218,12 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		origin = state.OriginMock
 	}
 	st := state.NewState(id, opts.Request, opts.Provider, origin, now)
+	st.PrimaryProvider = cfg.PrimaryProvider
+	st.PrimaryModel = cfg.PrimaryModel
+	st.FallbackProvider = cfg.FallbackProvider
+	st.FallbackModel = cfg.FallbackModel
+	fallbackConfigEnabled := cfg.FallbackEnabled
+	st.FallbackConfigEnabled = &fallbackConfigEnabled
 	st.MockScript = mockScript
 	st.FallbackEnabled = fallbackEnabled
 	st.Faults = append([]state.FaultSpec{}, opts.Faults...)
@@ -228,11 +271,22 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	}
 	defer ev.Close()
 	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, now: e.now}
+	workflowProvider := st.Provider
+	if opts.Provider == provider.ProviderClaude {
+		if b, berr := cfg.Binding(provider.ProfilePrimary); berr == nil {
+			workflowProvider = b.Provider
+		}
+	}
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "started", st.Origin, map[string]any{
-		"provider":         st.Provider,
-		"fallback_enabled": st.FallbackEnabled,
-		"brownfield":       st.Brownfield,
-		"plan_revision":    st.PlanRevision,
+		"provider":          workflowProvider,
+		"adapter":           st.Provider,
+		"primary_provider":  cfg.PrimaryProvider,
+		"primary_model":     cfg.PrimaryModel,
+		"fallback_provider": cfg.FallbackProvider,
+		"fallback_model":    cfg.FallbackModel,
+		"fallback_enabled":  st.FallbackEnabled,
+		"brownfield":        st.Brownfield,
+		"plan_revision":     st.PlanRevision,
 	})
 	verifier, err := e.verifierFor(ws)
 	if err != nil {
@@ -342,6 +396,11 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if st.Status == state.StatusCompleted {
 		return st, fmt.Errorf("workflow %s is already completed", id)
 	}
+	// Older states recorded no role bindings, and the built-in primary and
+	// fallback have since swapped: defaulting them would silently rebind.
+	if st.Provider == provider.ProviderClaude && (st.PrimaryProvider == "" || st.PrimaryModel == "" || st.FallbackProvider == "" || st.FallbackModel == "") {
+		return st, fmt.Errorf("workflow %s predates saved provider bindings and cannot be resumed: finish it with the Detent version that started it, or start a new run", id)
+	}
 	prevStatus := st.Status
 	recoveryMode := ""
 	var reopenedTasks []*state.TaskState
@@ -358,7 +417,10 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 			return st, err
 		}
 	}
-	cfg := e.config()
+	cfg := e.configFor(st)
+	if err := cfg.Validate(); err != nil {
+		return st, fmt.Errorf("workflow: %w", err)
+	}
 	if st.Provider == provider.ProviderClaude {
 		fb, err := provider.RequirePreflight(ctx, e.runner(), cfg)
 		if err != nil {
@@ -366,7 +428,7 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		}
 		st.FallbackEnabled = fb
 	} else if st.Provider == provider.ProviderMock {
-		st.FallbackEnabled = e.MockFallbackEnabled
+		st.FallbackEnabled = e.MockFallbackEnabled && cfg.FallbackEnabled
 	} else {
 		return st, fmt.Errorf("workflow: unknown provider %q", st.Provider)
 	}
@@ -471,6 +533,8 @@ type attemptInfo struct {
 	fault    string
 	revision int
 	mutating bool
+	provider string
+	model    string
 }
 
 type attemptResult struct {
@@ -482,6 +546,8 @@ type attemptResult struct {
 	releaseVerify *workspace.Result
 	releaseErr    error
 	ignoreRules   []string // .gitignore files the provider added or changed
+	provider      string
+	model         string
 	planted       []string // Claude settings found before provider launch
 }
 
@@ -727,6 +793,11 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			task.LastError = "fallback attempt budget exhausted"
 			return nil, s.failWorkflow("task " + task.Spec.Key + " exhausted fallback attempt")
 		}
+		if fallbackAttempt && !s.st.FallbackEnabled {
+			task.Status = state.TaskFailed
+			task.LastError = "fallback is disabled or no current passing fallback preflight exists"
+			return nil, s.failWorkflow("task " + task.Spec.Key + " cannot run scheduled fallback: fallback is disabled or no current passing fallback preflight exists")
+		}
 		if !fallbackAttempt && task.Attempts >= task.Spec.MaxAttempts {
 			task.Status = state.TaskFailed
 			task.LastError = "attempt budget exhausted"
@@ -766,6 +837,10 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			revision: s.st.PlanRevision,
 			mutating: task.Spec.Mutating,
 		}
+		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
+		if faultName != "" {
+			info.provider, info.model = "controlled_fault", "controlled_fault"
+		}
 		if task.Spec.Mutating {
 			ignore, err := s.ws.IgnoreRules()
 			if err != nil {
@@ -776,7 +851,10 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 		if err := s.save(); err != nil {
 			return nil, err
 		}
-		detail := map[string]any{"skill": task.Spec.Skill, "profile": profile, "provider": s.st.Provider, "plan_revision": info.revision}
+		detail := map[string]any{
+			"skill": task.Spec.Skill, "profile": profile,
+			"provider": info.provider, "model": info.model, "plan_revision": info.revision,
+		}
 		if faultName != "" {
 			detail["injected_fault"] = faultName
 		}
@@ -844,9 +922,15 @@ func syntheticResult(status, summary string, findings []string) skill.Result {
 }
 
 func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec state.TaskSpec) attemptResult {
-	res := attemptResult{info: info}
+	res := attemptResult{info: info, provider: info.provider, model: info.model}
 	if ctx.Err() != nil {
 		res.canceled = true
+		return res
+	}
+	controlled := func(sr skill.Result) attemptResult {
+		res.resp = &provider.Response{Result: sr, Provider: "controlled_fault", Model: "controlled_fault", Profile: info.profile, Duration: 0}
+		res.provider = "controlled_fault"
+		res.model = "controlled_fault"
 		return res
 	}
 	if info.fault != "" {
@@ -864,9 +948,7 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 					return res
 				}
 			}
-			sr := syntheticResult("COMPLETED", "controlled fault: verification failure injected", nil)
-			res.resp = &provider.Response{Result: sr, Provider: "controlled_fault", Model: "controlled_fault", Profile: info.profile, Duration: 0}
-			return res
+			return controlled(syntheticResult("COMPLETED", "controlled fault: verification failure injected", nil))
 		case "out_of_scope":
 			marker := "controlled-fault-out-of-scope.txt"
 			full := filepath.Join(s.ws.Dir, marker)
@@ -874,13 +956,9 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 				res.fatalErr = fmt.Errorf("inject out-of-scope edit: %w", err)
 				return res
 			}
-			sr := syntheticResult("COMPLETED", "controlled fault: out-of-scope edit injected", nil)
-			res.resp = &provider.Response{Result: sr, Provider: "controlled_fault", Model: "controlled_fault", Profile: info.profile, Duration: 0}
-			return res
+			return controlled(syntheticResult("COMPLETED", "controlled fault: out-of-scope edit injected", nil))
 		case "changes_required":
-			sr := syntheticResult("CHANGES_REQUIRED", "controlled fault: review requested changes", []string{"BLOCKING: controlled fault injection requested review changes"})
-			res.resp = &provider.Response{Result: sr, Provider: "controlled_fault", Model: "controlled_fault", Profile: info.profile, Duration: 0}
-			return res
+			return controlled(syntheticResult("CHANGES_REQUIRED", "controlled fault: review requested changes", []string{"BLOCKING: controlled fault injection requested review changes"}))
 		default:
 			res.fatalErr = fmt.Errorf("unknown injected fault %q", info.fault)
 			return res
@@ -940,6 +1018,15 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Mutating:     spec.Mutating,
 		Profile:      info.profile,
 	})
+	if resp.Provider != "" {
+		res.provider = resp.Provider
+	}
+	if resp.Model != "" {
+		res.model = resp.Model
+	}
+	if resp.Profile != "" {
+		res.info.profile = resp.Profile
+	}
 	if spec.Mutating {
 		// Whatever the outcome: new ignore rules would hide files from every gate.
 		if res.ignoreRules, err = s.ws.RemoveNewIgnoreRules(s.st.IgnoreBefore); err != nil {
@@ -1092,11 +1179,25 @@ func (s *session) completeRecovery(task *state.TaskState) {
 
 func (s *session) processAttemptResult(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) error {
 	s.st.IgnoreBefore = nil
+	if res.provider != "" {
+		info.provider = res.provider
+	}
+	if res.model != "" {
+		info.model = res.model
+	}
+	if info.provider != "" {
+		task.Provider = info.provider
+	}
+	if info.model != "" {
+		task.Model = info.model
+	}
 	if res.fatalErr != nil {
 		task.Unrecoverable = true
 		task.Status = state.TaskFailed
 		task.LastError = res.fatalErr.Error()
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "fatal", info.origin, map[string]any{"error": res.fatalErr.Error()})
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "fatal", info.origin, map[string]any{
+			"error": res.fatalErr.Error(), "provider": info.provider, "model": info.model,
+		})
 		return s.failWorkflow("task " + task.Spec.Key + ": " + res.fatalErr.Error())
 	}
 	if res.releaseVerify != nil {
@@ -1326,6 +1427,12 @@ func (s *session) finishTask(ctx context.Context, task *state.TaskState, info at
 		detail["provider"] = resp.Provider
 		detail["model"] = resp.Model
 		detail["duration_ms"] = resp.Duration
+	}
+	if _, ok := detail["provider"]; !ok && info.provider != "" {
+		detail["provider"] = info.provider
+	}
+	if _, ok := detail["model"]; !ok && info.model != "" {
+		detail["model"] = info.model
 	}
 	detail["result_status"] = outcome
 	detail["findings"] = len(task.Findings)
@@ -1989,15 +2096,21 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 		task.NonFallbackable = true
 	}
 	if kind == "policy" {
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "violation", origin, map[string]any{"reason": feedback})
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "violation", origin, map[string]any{
+			"reason": feedback, "provider": info.provider, "model": info.model,
+		})
 		task.Status = state.TaskFailed
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy", origin, map[string]any{"reason": feedback})
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy", origin, map[string]any{
+			"reason": feedback, "provider": info.provider, "model": info.model,
+		})
 		return s.failWorkflow("provider policy failure in task " + task.Spec.Key + ": " + feedback)
 	}
 	terminal := func() error {
 		task.Status = state.TaskFailed
 		task.LastError = feedback
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, kind, origin, map[string]any{"reason": feedback})
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, kind, origin, map[string]any{
+			"reason": feedback, "provider": info.provider, "model": info.model,
+		})
 		return s.failWorkflow(fmt.Sprintf("task %s failed after %d attempt(s): %s", task.Spec.Key, task.Attempts, kind))
 	}
 	if task.FallbackUsed && task.Attempts > task.Spec.MaxAttempts {
@@ -2008,8 +2121,14 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 		if eligible && !task.NonFallbackable && !task.FallbackUsed && s.st.FallbackEnabled {
 			task.FallbackUsed = true
 			next := task.Attempts + 1
+			fromProvider, fromModel := s.e.attemptIdentity(s.st, provider.ProfilePrimary)
+			toProvider, toModel := s.e.attemptIdentity(s.st, provider.ProfileFallback)
 			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventFallback, "scheduled", origin, map[string]any{
-				"from": "primary", "to": "fallback", "model": s.e.config().FallbackModel, "reason": kind, "attempt_next": next,
+				"from": "primary", "to": "fallback",
+				"from_provider": fromProvider, "from_model": fromModel,
+				"provider": toProvider, "model": toModel,
+				"to_provider": toProvider, "to_model": toModel,
+				"reason": kind, "attempt_next": next,
 			})
 			s.startRecovery(task, "fallback", kind)
 			task.Status = state.TaskPending
@@ -2023,6 +2142,7 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 	}
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventRetry, "scheduled", origin, map[string]any{
 		"reason": kind, "attempt_next": task.Attempts + 1, "feedback": feedback,
+		"provider": info.provider, "model": info.model,
 	})
 	s.startRecovery(task, "retry", kind)
 	task.Status = state.TaskPending

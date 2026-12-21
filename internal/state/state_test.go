@@ -296,6 +296,42 @@ func TestReadEventsIgnoresIncompleteFinalLine(t *testing.T) {
 	}
 }
 
+func TestMetricsProviderAndModelAttribution(t *testing.T) {
+	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	events := []Event{
+		{Seq: 1, Time: base, Workflow: "w1", Type: EventWorkflowStarted, Origin: OriginRealProvider, Detail: map[string]any{
+			"provider": "claude", "primary_provider": "ollama", "primary_model": "deepseek-v4.1-flash:1214-cloud",
+			"fallback_provider": "claude", "fallback_model": "sonnet",
+		}},
+		{Seq: 2, Time: base.Add(time.Second), Workflow: "w1", Task: "t", Attempt: 1, Type: EventTaskStarted, Origin: OriginRealProvider, Detail: map[string]any{
+			"plan_revision": float64(1), "provider": "ollama", "model": "deepseek-v4.1-flash:1214-cloud",
+		}},
+		{Seq: 3, Time: base.Add(2 * time.Second), Workflow: "w1", Task: "t", Attempt: 2, Type: EventTaskStarted, Origin: OriginRealProvider, Detail: map[string]any{
+			"plan_revision": float64(1), "provider": "claude", "model": "sonnet",
+		}},
+		{Seq: 4, Time: base.Add(3 * time.Second), Workflow: "w1", Task: "t", Attempt: 2, Type: EventFallback, Outcome: "scheduled", Origin: OriginRealProvider, Detail: map[string]any{
+			"to_provider": "claude", "to_model": "sonnet",
+		}},
+		{Seq: 5, Time: base.Add(4 * time.Second), Workflow: "w1", Task: "t", Attempt: 2, Type: EventTaskCompleted, Outcome: "COMPLETED", Origin: OriginRealProvider, Detail: map[string]any{
+			"provider": "claude", "model": "sonnet",
+		}},
+		{Seq: 6, Time: base.Add(5 * time.Second), Workflow: "w1", Type: EventWorkflowCompleted},
+	}
+	m := ComputeMetrics(events)
+	if m.AttemptsByProvider["ollama"] != 1 || m.AttemptsByProvider["claude"] != 1 {
+		t.Fatalf("attempts by provider = %v", m.AttemptsByProvider)
+	}
+	if m.AttemptsByModel["deepseek-v4.1-flash:1214-cloud"] != 1 || m.AttemptsByModel["sonnet"] != 1 {
+		t.Fatalf("attempts by model = %v", m.AttemptsByModel)
+	}
+	if len(m.WorkflowDetails) != 1 || m.WorkflowDetails[0].Providers["claude"] != 1 || m.WorkflowDetails[0].Models["sonnet"] != 1 {
+		t.Fatalf("workflow provider attribution = %+v", m.WorkflowDetails)
+	}
+	if m.FallbackEvents != 1 {
+		t.Fatalf("fallback events = %d", m.FallbackEvents)
+	}
+}
+
 func assertRate(t *testing.T, name string, got *float64, want float64) {
 	t.Helper()
 	if got == nil {

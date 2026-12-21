@@ -35,5 +35,10 @@ type TaskProvider interface {
 	RunTask(ctx context.Context, req Request) (Response, error)
 }
 
-const ProviderClaude = "claude"
-const ProviderMock = "mock"
+// Provider identity constants. Claude Code and Ollama-hosted Claude can each be
+// bound to either the primary or fallback execution role.
+const (
+	ProviderClaude = "claude"
+	ProviderOllama = "ollama"
+	ProviderMock   = "mock"
+)

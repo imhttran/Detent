@@ -42,10 +42,13 @@ The target repository is the current working directory; runtime state lives in i
 
 ### FR-3 Providers
 
-- Primary: one-shot Claude Code `-p` using `claude --model sonnet` (configurable), existing subscription login, no Anthropic API key, restricted tool set, no shell/MCP, strict JSON schema, allowlisted environment.
-- Fallback: `ollama launch claude --model deepseek-v4.1-flash:1214-cloud --yes -- <same flags>` with isolated temporary HOME/Claude configuration and existing Ollama authentication.
+- Claude Code is the single noninteractive `-p` harness for real provider tasks; every task runs in a fresh context with strict JSON schema output, restricted tools, no shell/MCP, allowlisted environment, and redacted output.
+- Provider identity is independent of execution role: `claude` or `ollama` may be bound to either primary or fallback. Native `claude` uses `claude --model <model>` with the existing subscription login and no Anthropic API key; `ollama` uses `ollama launch claude --model <model> --yes -- <same Claude Code flags>` with isolated temporary HOME/Claude configuration and existing Ollama authentication. Authentication and environment isolation follow provider identity, not role.
+- Built-in defaults: primary `ollama` / `deepseek-v4.1-flash:1214-cloud`; fallback `claude` / `sonnet`; fallback enabled. Configuration precedence: explicit CLI options > process `DETENT_*` environment > operator-controlled `.env` in the trusted Detent configuration directory > legacy `ORCHESTRATOR_*` environment > built-in defaults. `.env` is parsed as data (never executed), ignored keys are never forwarded, and the target repository or workspace never supplies it. The trusted config directory must be absolute and must not resolve inside the target repository or `var/` state tree (except an auto-discovered Detent home equal to the checkout root for self-checkout); `.env` symlinks/non-regular files are rejected. When any legacy setting is the effective source, unspecified role values use the original legacy defaults (primary `claude`/`sonnet`, fallback `ollama`/`deepseek-v4.1-flash:1214-cloud`), while explicit higher-precedence values still win per field.
+- Provider names, models, and binaries are validated before dispatch; binary paths containing a separator must be absolute and outside target/state trees. Effective role bindings and the configured fallback flag are persisted with workflow state and reused on resume; a scheduled fallback cannot dispatch without fallback enabled and a current passing fallback preflight. Every attempt records its profile, provider identity, and model in events/state and metrics aggregate attempts by origin, provider, and model.
 - Mock: deterministic scripted provider for tests and dry runs, labeled `MOCK`; injected faults are labeled `CONTROLLED_FAULT`.
-- `preflight` fails closed and keys records by profile, CLI version, model, arguments, and sandbox profile digest. A missing/stale primary record refuses real runs; a failed fallback record disables fallback.
+- `preflight` fails closed and keys records by profile, provider identity, CLI version, model, arguments, and sandbox profile digest. A missing/stale primary record refuses real runs; fallback is disabled when configured off, its provider CLI is unavailable, or no passing fallback record exists.
+- `make install-config` idempotently creates a gitignored local `.env` from tracked `.env.example` (mode `0600`) without overwriting an existing file or modifying global shell configuration.
 
 ### FR-4 Approvals and clarifications
 
@@ -100,8 +103,8 @@ flowchart LR
     CLI --> ENG[workflow engine]
     ENG --> SKILLS[canonical skills]
     ENG --> PROV[provider adapter]
-    PROV --> CLAUDE[Claude Code primary]
-    PROV --> OLLAMA[Ollama Claude fallback]
+    PROV --> CLAUDE[native Claude Code identity]
+    PROV --> OLLAMA[Ollama-hosted Claude identity]
     PROV --> MOCK[mock provider]
     ENG --> WS[workspace copy + policy + sandbox]
     ENG --> STATE[state, events, artifacts, metrics]

@@ -313,7 +313,13 @@ func standardHandler(plan []state.TaskSpec) func(context.Context, provider.Reque
 
 func newTestEngine(t *testing.T, repo, varRoot string, prov provider.TaskProvider, fv *fakeVerifier, p Prompter, fallback bool) *Engine {
 	t.Helper()
-	cfg := provider.Config{Root: repo, VarRoot: varRoot, PrimaryModel: "sonnet", FallbackModel: "deepseek-test", ClaudeBin: "claude", OllamaBin: "ollama", Timeout: 3 * time.Second, MaxTurns: 10}
+	cfg := provider.Config{
+		Root: repo, VarRoot: varRoot,
+		PrimaryProvider: provider.ProviderClaude, PrimaryModel: "sonnet",
+		FallbackProvider: provider.ProviderOllama, FallbackModel: "deepseek-test",
+		FallbackEnabled: true, ClaudeBin: "claude", OllamaBin: "ollama",
+		Timeout: 3 * time.Second, MaxTurns: 10,
+	}
 	return &Engine{
 		RepoRoot: repo,
 		VarRoot:  varRoot,

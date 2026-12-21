@@ -20,7 +20,10 @@ func TestProviderSmokeReadOnly(t *testing.T) {
 	if os.Getenv("RUN_PROVIDER_SMOKE") != "1" {
 		t.Skip("set RUN_PROVIDER_SMOKE=1 to run read-only real-provider smoke tests")
 	}
-	cfg := LoadConfig(t.TempDir(), t.TempDir())
+	cfg, err := LoadConfig(LoadOptions{Root: t.TempDir(), VarRoot: t.TempDir(), ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
 	cfg.Timeout = 90 * time.Second
 	runner := workspace.ExecRunner{}
 	for _, profile := range []string{ProfilePrimary, ProfileFallback} {

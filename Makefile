@@ -80,6 +80,9 @@ install-hooks: ## Configure repository-local Git hooks
 install-skills: ## Install missing Claude skill symlinks idempotently
 	sh scripts/install-skills.sh
 
+install-config: ## Create a local .env from .env.example when missing (idempotent, permissions 600)
+	sh scripts/install-config.sh
+
 verify-skills: ## Validate canonical skills, Claude symlinks, and CLAUDE.md
 	sh scripts/install-skills.sh --check
 
@@ -88,9 +91,10 @@ test-scripts: ## Run tests for repository setup scripts
 	sh scripts/pre-push.test.sh
 	sh scripts/ci-workflows.test.sh
 
-setup: ## Configure repository-local hooks and Claude skills
+setup: ## Configure repository-local hooks, Claude skills, and local .env
 	$(MAKE) install-hooks
 	$(MAKE) install-skills
+	$(MAKE) install-config
 	$(MAKE) verify-skills
 
 preflight: ## Build and run fail-closed provider/sandbox preflight (requires provider CLIs)
