@@ -26,7 +26,7 @@ type WorkflowFailedError struct {
 }
 
 func (e *WorkflowFailedError) Error() string {
-	return fmt.Sprintf("workflow %s failed: %s", e.WorkflowID, e.Reason)
+	return fmt.Sprintf("workflow %s failed: %s", e.WorkflowID, printable(e.Reason))
 }
 
 type RunOptions struct {

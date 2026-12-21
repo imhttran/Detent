@@ -163,8 +163,9 @@ func TestResumeAfterCrashRemovesProviderIgnoreRules(t *testing.T) {
 
 func TestAwaitingMessageEscapesAgentText(t *testing.T) {
 	msg := (&AwaitingHumanError{Summary: "a\x1b[2J", Questions: []string{"b\rc"}}).Error()
-	if strings.ContainsAny(msg, "\x1b\r") {
-		t.Fatalf("got %q", msg)
+	failed := (&WorkflowFailedError{Reason: "c\x1b[8m"}).Error()
+	if strings.ContainsAny(msg+failed, "\x1b\r") {
+		t.Fatalf("got %q %q", msg, failed)
 	}
 }
 

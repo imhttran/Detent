@@ -106,16 +106,19 @@ func (p Policy) ProtectedPaths() []string {
 // ignoring case (macOS filesystems are case-insensitive). Git control files are
 // protected at any depth.
 func (p Policy) IsProtectedPath(entry string) bool {
-	clean := strings.ToLower(path.Clean(strings.TrimPrefix(entry, "./")))
-	for _, segment := range strings.Split(clean, "/") {
-		switch segment {
-		case ".git", ".gitignore", ".gitattributes":
-			return true
+	segments := strings.Split(path.Clean(strings.TrimPrefix(entry, "./")), "/")
+	for _, segment := range segments {
+		for _, control := range []string{".git", ".gitignore", ".gitattributes"} {
+			// EqualFold, not ToLower: APFS also folds e.g. U+017F to "s".
+			if strings.EqualFold(segment, control) {
+				return true
+			}
 		}
 	}
 	for _, raw := range p.effectiveProtected() {
-		base := strings.ToLower(path.Clean(raw))
-		if clean == base || strings.HasPrefix(clean, base+"/") {
+		base := path.Clean(raw)
+		n := strings.Count(base, "/") + 1
+		if len(segments) >= n && strings.EqualFold(strings.Join(segments[:n], "/"), base) {
 			return true
 		}
 	}
