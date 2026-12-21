@@ -63,7 +63,7 @@ Use the latest verified `origin/main` as the starting baseline unless an approve
 
 `pre-commit` checks the staged index, not the working tree, so partially staged files are judged by what will be committed. It rejects staged whitespace errors and unresolved merge-conflict markers. It never modifies or stages files; stage the corrected file after fixing an error (`git add -p` keeps a partial staging).
 
-`pre-push` runs `make verify`, which covers Go formatting, `go vet`, tests, race detection, coverage, setup scripts, skills, and build verification.
+`pre-push` runs `make verify` (Go formatting, `go vet`, tests, race detection, coverage, setup scripts, skills, and build verification) and, on macOS, then `make verify-macos`. Pushes from Linux run only `make verify`. The hook does not skip or weaken either gate; do not bypass it with `--no-verify`.
 
 ### Verification and CI
 
@@ -71,10 +71,30 @@ Verification responsibilities are split by platform:
 
 - **Local verification:** `make verify` remains the complete local gate (skills and setup scripts, Go formatting and `go vet`, tests, race detector, coverage, and build). On macOS, `make verify-macos` additionally runs the opt-in `sandbox-exec` integration test and targeted macOS checks. Local verification never requires live provider credentials.
 - **Ubuntu CI:** runs `make verify-linux` for the complete platform-independent gate and `git diff --check`, and publishes the coverage report. macOS-only sandbox tests skip on Linux as designed.
-- **macOS CI:** runs `make verify-macos` only, covering macOS compilation, `sandbox-exec` integration, standalone sandbox workflow execution, workspace/filesystem handling, process lifecycle and cancellation, TTY and approval behavior, and setup-script portability. The job fails if the macOS sandbox is unavailable rather than silently skipping platform tests; it is never optional or `continue-on-error`.
+- **macOS CI (on demand and release):** not part of routine pull requests, so no macOS runner is allocated for them. It runs `make verify-macos` only, covering macOS compilation, `sandbox-exec` integration, standalone sandbox workflow execution, workspace/filesystem handling, process lifecycle and cancellation, TTY and approval behavior, and setup-script portability. The job fails if the macOS sandbox is unavailable rather than silently skipping platform tests, and never uses `continue-on-error`. It runs when started manually and automatically for release tags (`v*`). Start it from the Actions tab (workflow "macOS verification", Run workflow, choose the branch) or with `gh workflow run macos.yml --ref <branch>`. The log records the verified revision and is uploaded as the `macos-verify-report` artifact.
 - **Opt-in live providers:** `make smoke` (`RUN_PROVIDER_SMOKE=1`) is local-only, read-only, consumes provider quota, and never runs in CI. CI uses only deterministic tests, the mock provider, and injected verifiers, and exposes no Claude or Ollama credentials.
 
-GitHub-hosted runner allocation and queueing delays are outside workflow control; optimizing verification steps does not eliminate runner startup latency.
+GitHub-hosted runner allocation and queueing delays are outside workflow control; keeping macOS off routine pull requests avoids them.
+
+### macOS verification before merge
+
+macOS verification is mandatory for every pull request and runs locally, so it is an attestation by the author and not a server-enforced check:
+
+1. Run `make verify-macos` on a Mac against the **final pull request head** commit. The `pre-push` hook does this when the head is pushed from a Mac.
+2. If the head changes afterwards (another push, "Update branch", or a merge commit created on GitHub), repeat it for the new head. Verification of an older revision does not count.
+3. Record the full commit SHA, the result, and the date in the pull request description. A passing on-demand macOS CI run of that exact SHA is an equivalent record.
+
+Reviewers and the operator should not merge a pull request whose recorded SHA differs from its head.
+
+### Required GitHub ruleset settings (operator)
+
+Agents do not change branch protection or rulesets. The operator should configure the "Protected main" ruleset as follows:
+
+- Enable enforcement (it is currently disabled).
+- Require the status check `Verify Go module (ubuntu-latest)` and keep "Require branches to be up to date before merging" on.
+- Do not require `Verify Go module (macos-latest)`: it does not run on pull requests, so requiring it would block every merge.
+- Optionally require the pull request description to carry the macOS verification record, using a pull request review or template; GitHub cannot verify local runs.
+- Optionally add a tag ruleset for `v*` that requires the macOS verification run to pass before a release is published.
 
 ### Pull request requirements
 
@@ -83,7 +103,7 @@ Each pull request must include:
 - Related GitHub issue.
 - Change summary.
 - Acceptance criteria covered.
-- Verification results.
+- Verification results, including the macOS verification record (commit SHA, result, date) for the final head.
 - Known limitations.
 - Security or architectural impact, where applicable.
 
