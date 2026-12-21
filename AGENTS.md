@@ -52,7 +52,7 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 ## 7. Git and pull request workflow
 
 - Conventional Commits: `type: short imperative summary`. Do not commit or create branches unless requested; do not force-push or rewrite published history; preserve existing user work and unrelated changes.
-- Hooks: `make install-hooks` sets repository-local `core.hooksPath=.githooks` without modifying global Git configuration. `pre-commit` checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; `pre-push` runs `make verify`.
+- Hooks: `make install-hooks` sets repository-local `core.hooksPath=.githooks` without modifying global Git configuration. `pre-commit` checks only the staged index (whitespace errors, conflict markers, `gofmt` formatting, shell syntax) without modifying or restaging files; `pre-push` runs `make verify`.
 - Work in a dedicated branch, keep commits logical, open a pull request for review, allow configured CI and review workflows to run, and do not merge automatically unless the operator requests it. Never push to a source or target repository unless explicitly requested.
 
 ## 8. Workspace and documentation

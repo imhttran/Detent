@@ -57,6 +57,20 @@ Use the latest verified `origin/main` as the starting baseline unless an approve
 9. Resolve verified review findings and CI failures.
 10. Stop at merge readiness unless explicitly authorized to merge.
 
+### Git hooks
+
+`make install-hooks` sets `core.hooksPath=.githooks` for this repository only; global Git configuration is not changed.
+
+`pre-commit` checks the staged content, not the working tree, so partially staged files are judged by what will be committed. It rejects:
+
+- whitespace errors and merge-conflict markers;
+- staged Go files that are not `gofmt`-formatted or do not parse;
+- staged shell scripts (`sh`, `dash` or `bash` shebang, or `.sh` without a shebang) with syntax errors.
+
+It never modifies or stages files. To fix a formatting failure, run `gofmt -w <file>` and stage the result (`git add -p` keeps a partial staging).
+
+`pre-push` runs `make verify`.
+
 ### Pull request requirements
 
 Each pull request must include:
