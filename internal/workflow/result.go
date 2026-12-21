@@ -109,6 +109,53 @@ func (s *session) completeRecovery(task *state.TaskState) {
 	task.RecoveryID = ""
 }
 
+// checkReleaseVerification reports handled=true when the pre-release
+// verification ended the attempt (cancel, failure, or infrastructure stop).
+func (s *session) checkReleaseVerification(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) (bool, error) {
+	vr := res.releaseVerify
+	if vr == nil {
+		return false, nil
+	}
+	if vr.Canceled {
+		return true, context.Canceled
+	}
+	if res.releaseErr != nil || vr.TimedOut || vr.ExitCode != 0 {
+		verifyAll := commandString(s.e.Target.Verification.VerifyAll)
+		return true, s.verificationFailed(ctx, task, info, "verify_all", verifyAll, "release pre-verification `"+verifyAll+"`", *vr, res.releaseErr)
+	}
+	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "passed", info.origin, map[string]any{
+		"stage": "verify_all", "exit_code": 0, "duration_ms": vr.Duration.Milliseconds(),
+	})
+	return false, nil
+}
+
+// verificationFailed records a failed verification stage: infrastructure
+// failures stop the workflow, any other failure retries the task.
+func (s *session) verificationFailed(ctx context.Context, task *state.TaskState, info attemptInfo, stage, command, label string, res workspace.Result, err error) error {
+	feedback := verificationFailureMessage(label, res, err)
+	infra := IsInfrastructureFailure(res, err, s.e.Target.Verification.InfrastructurePatterns...)
+	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "failed", info.origin, map[string]any{
+		"stage": stage, "command": command, "exit_code": res.ExitCode, "timed_out": res.TimedOut,
+		"output": provider.RedactSecrets(tailOutput(res.Stdout, res.Stderr)), "infrastructure_failure": infra,
+	})
+	if infra {
+		return s.infrastructureFailure(task, info, stage, feedback)
+	}
+	return s.handleFailure(ctx, task, info, "verify_fail", feedback, info.origin)
+}
+
+// tamperViolations reports provider changes to ignore rules or Claude settings.
+func tamperViolations(res attemptResult) []workspace.PolicyViolation {
+	var violations []workspace.PolicyViolation
+	for _, p := range res.ignoreRules {
+		violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "added or changed ignore rules"})
+	}
+	for _, p := range res.planted {
+		violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "Claude settings appeared in the workspace"})
+	}
+	return violations
+}
+
 func (s *session) processAttemptResult(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) error {
 	s.st.IgnoreBefore = nil
 	if res.provider != "" {
@@ -128,38 +175,13 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 			"error": res.fatalErr.Error(), "provider": info.provider, "model": info.model,
 		}, "task "+task.Spec.Key+": "+res.fatalErr.Error())
 	}
-	if res.releaseVerify != nil {
-		if res.releaseVerify.Canceled {
-			return context.Canceled
-		}
-		if res.releaseErr != nil || res.releaseVerify.TimedOut || res.releaseVerify.ExitCode != 0 {
-			verifyAll := commandString(s.e.Target.Verification.VerifyAll)
-			feedback := verificationFailureMessage("release pre-verification `"+verifyAll+"`", *res.releaseVerify, res.releaseErr)
-			infra := IsInfrastructureFailure(*res.releaseVerify, res.releaseErr, s.e.Target.Verification.InfrastructurePatterns...)
-			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "failed", info.origin, map[string]any{
-				"stage": "verify_all", "command": verifyAll, "exit_code": res.releaseVerify.ExitCode, "timed_out": res.releaseVerify.TimedOut,
-				"output": provider.RedactSecrets(tailOutput(res.releaseVerify.Stdout, res.releaseVerify.Stderr)), "infrastructure_failure": infra,
-			})
-			if infra {
-				return s.infrastructureFailure(task, info, "verify_all", feedback)
-			}
-			return s.handleFailure(ctx, task, info, "verify_fail", feedback, info.origin)
-		}
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "passed", info.origin, map[string]any{
-			"stage": "verify_all", "exit_code": 0, "duration_ms": res.releaseVerify.Duration.Milliseconds(),
-		})
+	if handled, err := s.checkReleaseVerification(ctx, task, info, res); handled {
+		return err
 	}
 	if res.canceled {
 		return context.Canceled
 	}
-	if len(res.ignoreRules)+len(res.planted) > 0 {
-		var violations []workspace.PolicyViolation
-		for _, p := range res.ignoreRules {
-			violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "added or changed ignore rules"})
-		}
-		for _, p := range res.planted {
-			violations = append(violations, workspace.PolicyViolation{Kind: "protected_path", Path: p, Detail: "Claude settings appeared in the workspace"})
-		}
+	if violations := tamperViolations(res); len(violations) > 0 {
 		return s.policyViolation(ctx, task, info, violations)
 	}
 	if res.perr != nil {
@@ -184,95 +206,109 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 		}
 		return s.handleFailure(ctx, task, info, "result_failed", feedback, info.origin)
 	}
-	if task.Spec.Skill == "review" && result.Status == "CHANGES_REQUIRED" {
-		if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
-			return err
-		}
-		if info.fault == "verify_fail" {
-			return s.injectVerifyFailure(ctx, task, info)
-		}
-		if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
-			return err
-		}
-		task.Status = state.TaskDone
-		s.completeRecovery(task)
-		if err := s.save(); err != nil {
-			return err
-		}
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskCompleted, "CHANGES_REQUIRED", info.origin, map[string]any{
-			"provider": resp.Provider, "model": resp.Model, "duration_ms": resp.Duration, "artifacts": len(result.Artifacts),
-		})
-		feedback := result.Summary + "\n" + strings.Join(result.Findings, "\n")
-		return s.triggerReplan(ctx, info, "review_changes_required", feedback)
-	}
-	if task.Spec.Skill == "release" && result.Status == "READY" {
-		if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
-			return err
-		}
-		if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
-			return err
-		}
-		if err := s.save(); err != nil {
-			return err
-		}
-		diff, err := s.ws.CumulativeDiff()
-		if err != nil {
-			return err
-		}
-		subject := workspace.DiffHash(diff)
-		summary := fmt.Sprintf("Approve release readiness for task %q at plan revision %d (cumulative diff sha256 %s).", task.Spec.Key, s.st.PlanRevision, subject)
-		return s.approvalGate(ctx, task, info, state.ApprovalRelease, subject, summary, string(diff))
-	}
-	if task.Spec.Skill == "planning" {
-		err := ValidatePlan(result.Tasks, s.e.policy())
-		if err == nil {
-			err = s.checkSeedDependencies(result.Tasks)
-		}
-		if err != nil {
-			return s.handleFailure(ctx, task, info, provider.ErrInvalidOutput, "plan validation failed: "+err.Error(), info.origin)
-		}
-		if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
-			return err
-		}
-		if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
-			return err
-		}
-		s.st.CandidatePlan = result.Tasks
-		if err := s.save(); err != nil {
-			return err
-		}
-		subject := PlanDigest(result.Tasks)
-		summary := fmt.Sprintf("Approve plan revision %d (digest %s): %s", s.st.PlanRevision, subject, summarizePlan(result.Tasks))
-		return s.approvalGate(ctx, task, info, state.ApprovalPlan, subject, summary, "")
-	}
-	if task.Spec.Skill == "architecture" && task.Spec.Key == "architecture" {
-		if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
-			return err
-		}
-		if info.fault == "verify_fail" {
-			return s.injectVerifyFailure(ctx, task, info)
-		}
-		if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
-			return err
-		}
-		if err := s.save(); err != nil {
-			return err
-		}
-		var artifactPaths []string
-		for _, a := range s.st.LatestArtifacts(task.Spec.Key, s.st.PlanRevision) {
-			artifactPaths = append(artifactPaths, a.Path)
-		}
-		summary := "Approve architecture design"
-		if len(artifactPaths) > 0 {
-			summary += " (" + strings.Join(artifactPaths, ", ") + ")"
-		}
-		summary += ": " + result.Summary
-		return s.approvalGate(ctx, task, info, state.ApprovalDesign, task.LastArtifactHash, summary, "")
+	switch {
+	case task.Spec.Skill == "review" && result.Status == "CHANGES_REQUIRED":
+		return s.processReviewChanges(ctx, task, info, resp, result)
+	case task.Spec.Skill == "release" && result.Status == "READY":
+		return s.processReleaseReady(ctx, task, info, resp, result)
+	case task.Spec.Skill == "planning":
+		return s.processPlan(ctx, task, info, resp, result)
+	case task.Spec.Skill == "architecture" && task.Spec.Key == "architecture":
+		return s.processDesign(ctx, task, info, resp, result)
 	}
 	if task.Spec.Mutating {
 		return s.processMutatingResult(ctx, task, info, resp, result)
 	}
 	return s.processReadOnlyResult(ctx, task, info, resp, result)
+}
+
+func (s *session) processReviewChanges(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
+	if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
+		return err
+	}
+	if info.fault == "verify_fail" {
+		return s.injectVerifyFailure(ctx, task, info)
+	}
+	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
+		return err
+	}
+	task.Status = state.TaskDone
+	s.completeRecovery(task)
+	if err := s.save(); err != nil {
+		return err
+	}
+	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskCompleted, "CHANGES_REQUIRED", info.origin, map[string]any{
+		"provider": resp.Provider, "model": resp.Model, "duration_ms": resp.Duration, "artifacts": len(result.Artifacts),
+	})
+	feedback := result.Summary + "\n" + strings.Join(result.Findings, "\n")
+	return s.triggerReplan(ctx, info, "review_changes_required", feedback)
+}
+
+func (s *session) processReleaseReady(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
+	if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
+		return err
+	}
+	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
+		return err
+	}
+	if err := s.save(); err != nil {
+		return err
+	}
+	diff, err := s.ws.CumulativeDiff()
+	if err != nil {
+		return err
+	}
+	subject := workspace.DiffHash(diff)
+	summary := fmt.Sprintf("Approve release readiness for task %q at plan revision %d (cumulative diff sha256 %s).", task.Spec.Key, s.st.PlanRevision, subject)
+	return s.approvalGate(ctx, task, info, state.ApprovalRelease, subject, summary, string(diff))
+}
+
+func (s *session) processPlan(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
+	err := ValidatePlan(result.Tasks, s.e.policy())
+	if err == nil {
+		err = s.checkSeedDependencies(result.Tasks)
+	}
+	if err != nil {
+		return s.handleFailure(ctx, task, info, provider.ErrInvalidOutput, "plan validation failed: "+err.Error(), info.origin)
+	}
+	if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
+		return err
+	}
+	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
+		return err
+	}
+	s.st.CandidatePlan = result.Tasks
+	if err := s.save(); err != nil {
+		return err
+	}
+	subject := PlanDigest(result.Tasks)
+	summary := fmt.Sprintf("Approve plan revision %d (digest %s): %s", s.st.PlanRevision, subject, summarizePlan(result.Tasks))
+	return s.approvalGate(ctx, task, info, state.ApprovalPlan, subject, summary, "")
+}
+
+func (s *session) processDesign(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
+	if err := s.ensureReadOnlyIntegrity(task, info); err != nil {
+		return err
+	}
+	if info.fault == "verify_fail" {
+		return s.injectVerifyFailure(ctx, task, info)
+	}
+	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
+		return err
+	}
+	if err := s.save(); err != nil {
+		return err
+	}
+	var artifactPaths []string
+	for _, a := range s.st.LatestArtifacts(task.Spec.Key, s.st.PlanRevision) {
+		artifactPaths = append(artifactPaths, a.Path)
+	}
+	summary := "Approve architecture design"
+	if len(artifactPaths) > 0 {
+		summary += " (" + strings.Join(artifactPaths, ", ") + ")"
+	}
+	summary += ": " + result.Summary
+	return s.approvalGate(ctx, task, info, state.ApprovalDesign, task.LastArtifactHash, summary, "")
 }
 
 // checkSeedDependencies rejects plans depending on a seed task this workflow
@@ -420,16 +456,7 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 		return context.Canceled
 	}
 	if ferr != nil || fres.TimedOut || fres.ExitCode != 0 {
-		feedback := verificationFailureMessage("format", fres, ferr)
-		infra := IsInfrastructureFailure(fres, ferr, s.e.Target.Verification.InfrastructurePatterns...)
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "failed", info.origin, map[string]any{
-			"stage": "format", "command": formatCmd,
-			"exit_code": fres.ExitCode, "timed_out": fres.TimedOut, "output": provider.RedactSecrets(tailOutput(fres.Stdout, fres.Stderr)), "infrastructure_failure": infra,
-		})
-		if infra {
-			return s.infrastructureFailure(task, info, "format", feedback)
-		}
-		return s.handleFailure(ctx, task, info, "verify_fail", feedback, info.origin)
+		return s.verificationFailed(ctx, task, info, "format", formatCmd, "format", fres, ferr)
 	}
 	_, violations, err = s.stageAndCheck(task.Spec.WriteScope)
 	if err != nil {
@@ -444,16 +471,7 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 		return context.Canceled
 	}
 	if verr != nil || vres.TimedOut || vres.ExitCode != 0 {
-		feedback := verificationFailureMessage(verifyCmd, vres, verr)
-		infra := IsInfrastructureFailure(vres, verr, s.e.Target.Verification.InfrastructurePatterns...)
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "failed", info.origin, map[string]any{
-			"stage": "verify", "command": verifyCmd,
-			"exit_code": vres.ExitCode, "timed_out": vres.TimedOut, "output": provider.RedactSecrets(tailOutput(vres.Stdout, vres.Stderr)), "infrastructure_failure": infra,
-		})
-		if infra {
-			return s.infrastructureFailure(task, info, "verify", feedback)
-		}
-		return s.handleFailure(ctx, task, info, "verify_fail", feedback, info.origin)
+		return s.verificationFailed(ctx, task, info, "verify", verifyCmd, verifyCmd, vres, verr)
 	}
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventVerification, "passed", info.origin, map[string]any{
 		"stage": "verify", "command": verifyCmd, "exit_code": 0, "duration_ms": vres.Duration.Milliseconds(),
