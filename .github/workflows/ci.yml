@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, chore/standalone-detent]
+    branches: [main]
   pull_request:
 
 concurrency:
@@ -14,8 +14,13 @@ permissions:
 
 jobs:
   verify:
-    name: Verify Go module
-    runs-on: ubuntu-latest
+    name: Verify Go module (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is the only platform with the verification sandbox.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -37,6 +42,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: coverage
+          name: coverage-${{ matrix.os }}
           path: build/coverage.out
           if-no-files-found: ignore

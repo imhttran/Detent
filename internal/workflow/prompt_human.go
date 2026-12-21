@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/imhttran/Detent/internal/state"
 )
@@ -34,14 +35,14 @@ func (e *AwaitingHumanError) Error() string {
 	if e.Task != "" {
 		fmt.Fprintf(&b, " for task %q", e.Task)
 	}
-	if e.Summary != "" {
-		fmt.Fprintf(&b, ": %s", e.Summary)
+	if printable(e.Summary) != "" {
+		fmt.Fprintf(&b, ": %s", printable(e.Summary))
 	}
 	b.WriteString("\n")
 	if len(e.Questions) > 0 {
 		b.WriteString("Required clarification answers:\n")
 		for _, q := range e.Questions {
-			fmt.Fprintf(&b, "  - %s\n", q)
+			fmt.Fprintf(&b, "  - %s\n", printable(q))
 		}
 	}
 	if e.SubjectHash != "" {
@@ -120,9 +121,9 @@ func (t *TerminalPrompter) Approve(ctx context.Context, p ApprovalPrompt) (strin
 	}
 	fmt.Fprintf(t.Out, "\n=== HUMAN APPROVAL REQUIRED ===\n")
 	fmt.Fprintf(t.Out, "Kind: %s\nTask: %s\nPlan revision: %d\nSubject hash: %s\n", p.Kind, p.Task, p.Revision, p.SubjectHash)
-	fmt.Fprintf(t.Out, "Summary: %s\n", p.Summary)
+	fmt.Fprintf(t.Out, "Summary: %s\n", printable(p.Summary))
 	if strings.TrimSpace(p.Diff) != "" {
-		fmt.Fprintf(t.Out, "\nCumulative/staged diff:\n%s\n", p.Diff)
+		fmt.Fprintf(t.Out, "\nCumulative/staged diff:\n%s\n", printable(p.Diff))
 	}
 	reader := t.promptReader()
 	for {
@@ -151,7 +152,7 @@ func (t *TerminalPrompter) Clarify(ctx context.Context, task string, questions [
 	fmt.Fprintf(t.Out, "\n=== HUMAN CLARIFICATION REQUIRED (task %s) ===\n", task)
 	for _, q := range questions {
 		for {
-			fmt.Fprintf(t.Out, "\nQuestion: %s\nAnswer: ", q)
+			fmt.Fprintf(t.Out, "\nQuestion: %s\nAnswer: ", printable(q))
 			line, err := readLineContext(ctx, reader)
 			if err != nil {
 				return nil, err
@@ -192,4 +193,18 @@ func readLineContext(ctx context.Context, reader *bufio.Reader) (string, error) 
 		}
 		return res.line, nil
 	}
+}
+
+// printable makes control characters in agent-supplied text visible so terminal
+// escape sequences cannot hide content from the operator.
+func printable(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			fmt.Fprintf(&b, "\\u%04x", r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

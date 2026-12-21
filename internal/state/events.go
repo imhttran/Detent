@@ -1,7 +1,9 @@
 package state
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,6 +66,9 @@ func OpenEvents(path string, now func() time.Time) (*EventLog, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("events: create dir: %w", err)
 	}
+	if err := repairTail(path); err != nil {
+		return nil, err
+	}
 	var lastSeq int64
 	if existing, err := ReadEvents(path); err == nil {
 		for _, e := range existing {
@@ -79,6 +84,36 @@ func OpenEvents(path string, now func() time.Time) (*EventLog, error) {
 		return nil, fmt.Errorf("events: open %s: %w", path, err)
 	}
 	return &EventLog{path: path, file: f, lastSeq: lastSeq, now: now}, nil
+}
+
+// repairTail terminates or drops an unterminated final line left by a crash, so
+// the next append cannot be glued onto it.
+func repairTail(path string) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("events: read %s: %w", path, err)
+	}
+	if len(data) == 0 || data[len(data)-1] == '\n' {
+		return nil
+	}
+	// Never rewrite the log: a crash during repair must not lose history.
+	cut := bytes.LastIndexByte(data, '\n') + 1
+	if !json.Valid(data[cut:]) {
+		err = os.Truncate(path, int64(cut))
+	} else {
+		var f *os.File
+		if f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+			_, err = f.WriteString("\n")
+			err = errors.Join(err, f.Close())
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("events: repair %s: %w", path, err)
+	}
+	return nil
 }
 
 func (l *EventLog) Append(e Event) (Event, error) {

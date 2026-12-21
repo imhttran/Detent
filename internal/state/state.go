@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -137,29 +138,33 @@ type Pending struct {
 }
 
 type State struct {
-	Version           int               `json:"version"`
-	ID                string            `json:"id"`
-	Request           string            `json:"request"`
-	Provider          string            `json:"provider"`
-	MockScript        string            `json:"mock_script,omitempty"`
-	Origin            string            `json:"origin"`
-	Status            Status            `json:"status"`
-	PlanRevision      int               `json:"plan_revision"`
-	SourceFingerprint string            `json:"source_fingerprint"`
-	Baseline          string            `json:"baseline,omitempty"`
-	Brownfield        bool              `json:"brownfield,omitempty"`
-	FallbackEnabled   bool              `json:"fallback_enabled,omitempty"`
-	PlanDigest        string            `json:"plan_digest,omitempty"`
-	PlanUpstream      map[string]string `json:"plan_upstream,omitempty"`
-	CandidatePlan     []TaskSpec        `json:"candidate_plan,omitempty"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
-	Tasks             []TaskState       `json:"tasks"`
-	Approvals         []Approval        `json:"approvals"`
-	Clarifications    []Clarification   `json:"clarifications"`
-	Artifacts         []ArtifactRef     `json:"artifacts"`
-	Pending           *Pending          `json:"pending,omitempty"`
-	Faults            []FaultSpec       `json:"faults,omitempty"`
+	Version           int    `json:"version"`
+	ID                string `json:"id"`
+	Request           string `json:"request"`
+	Provider          string `json:"provider"`
+	MockScript        string `json:"mock_script,omitempty"`
+	Origin            string `json:"origin"`
+	Status            Status `json:"status"`
+	PlanRevision      int    `json:"plan_revision"`
+	SourceFingerprint string `json:"source_fingerprint"`
+	Baseline          string `json:"baseline,omitempty"`
+	// WarmPending is true until warm-up and baseline pass, before any dispatch.
+	WarmPending bool `json:"warm_pending,omitempty"`
+	// IgnoreBefore snapshots .gitignore files while a mutating task runs.
+	IgnoreBefore    map[string]string `json:"ignore_before"`
+	Brownfield      bool              `json:"brownfield,omitempty"`
+	FallbackEnabled bool              `json:"fallback_enabled,omitempty"`
+	PlanDigest      string            `json:"plan_digest,omitempty"`
+	PlanUpstream    map[string]string `json:"plan_upstream,omitempty"`
+	CandidatePlan   []TaskSpec        `json:"candidate_plan,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	Tasks           []TaskState       `json:"tasks"`
+	Approvals       []Approval        `json:"approvals"`
+	Clarifications  []Clarification   `json:"clarifications"`
+	Artifacts       []ArtifactRef     `json:"artifacts"`
+	Pending         *Pending          `json:"pending,omitempty"`
+	Faults          []FaultSpec       `json:"faults,omitempty"`
 }
 
 func NewState(id, request, provider, origin string, now time.Time) *State {
@@ -228,7 +233,8 @@ func (s *State) AddArtifact(ref ArtifactRef) {
 }
 
 // LatestArtifacts returns the newest artifact per name for the given task key,
-// preferring the highest revision and attempt at or below maxRevision.
+// preferring the highest revision at or below maxRevision and, within it, the
+// last one stored (attempt numbers reset when a task is reopened).
 func (s *State) LatestArtifacts(taskKey string, maxRevision int) []ArtifactRef {
 	best := map[string]ArtifactRef{}
 	for _, a := range s.Artifacts {
@@ -236,7 +242,7 @@ func (s *State) LatestArtifacts(taskKey string, maxRevision int) []ArtifactRef {
 			continue
 		}
 		cur, ok := best[a.Name]
-		if !ok || a.Revision > cur.Revision || (a.Revision == cur.Revision && a.Attempt >= cur.Attempt) {
+		if !ok || a.Revision >= cur.Revision {
 			best[a.Name] = a
 		}
 	}
@@ -309,6 +315,23 @@ func (s *Store) StatePath() string    { return filepath.Join(s.Dir(), "state.jso
 func (s *Store) EventsPath() string   { return filepath.Join(s.Dir(), "events.jsonl") }
 func (s *Store) ArtifactsDir() string { return filepath.Join(s.Dir(), "artifacts") }
 func (s *Store) ProviderDir() string  { return filepath.Join(s.Dir(), "provider") }
+
+// Lock takes the workflow's exclusive non-blocking lock so only one process
+// drives or decides it at a time.
+func (s *Store) Lock() (unlock func(), err error) {
+	if err := os.MkdirAll(s.Dir(), 0o755); err != nil {
+		return nil, fmt.Errorf("state: create workflow dir: %w", err)
+	}
+	f, err := os.OpenFile(filepath.Join(s.Dir(), "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("state: open lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("state: workflow %s is in use by another detent process: %w", s.WorkflowID, err)
+	}
+	return func() { f.Close() }, nil
+}
 
 func (s *Store) Save(st *State) error {
 	if st == nil {

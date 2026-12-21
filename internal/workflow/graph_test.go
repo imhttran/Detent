@@ -617,6 +617,9 @@ func TestWorkflowApplyAndRefusals(t *testing.T) {
 	if err := ws.StageAll(); err != nil {
 		t.Fatal(err)
 	}
+	if err := ws.StageAll(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := ws.Checkpoint("post approval"); err != nil {
 		t.Fatal(err)
 	}

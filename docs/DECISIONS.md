@@ -16,6 +16,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D10 | Separate bundled skills location for orchestrating external targets                       | Accepted (implemented)                                       |
 | D11 | macOS-only `sandbox-exec` verification sandbox with documented limits                     | Accepted (implemented)                                       |
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
+| D13 | Workspace hardening against target and agent content                                    | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -27,7 +28,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 ## D2: Target-agnostic `detent.json` configuration
 
 - **Context:** A reusable orchestrator must not embed target business logic, hardcoded build commands, target report paths, or monorepo-specific scopes.
-- **Decision:** The target repository root provides strict JSON `detent.json` with `verification` argv commands (`verify`, `verify_all`, optional `format`, `warm`, `baseline`, `infrastructure_patterns`), `reports`, required `authorized_write_scopes`, optional extra `protected_paths`, and `brownfield_paths`. Commands are executed directly without a shell. Built-in protected paths always protect VCS/agent/hook/script/config/state paths and core project files; target-specific protection is additive. The target repository is the current working directory and runtime state lives under its `var/`.
+- **Decision:** The target repository root provides strict JSON `detent.json` with `verification` argv commands (`verify`, `verify_all`, optional `format`, `warm`, `baseline`, `infrastructure_patterns`), `reports`, required `authorized_write_scopes`, optional extra `protected_paths`, and `brownfield_paths`. Commands are executed directly without a shell. The target must be its Git top level and gitignore `var/`. Built-in protected paths always protect VCS/agent/hook/script/config/state paths and core project files; target-specific protection is additive. The target repository is the current working directory and runtime state lives under its `var/`.
 - **Rationale:** Explicit argv configuration preserves deny-by-default execution and avoids shell injection while allowing Detent to orchestrate arbitrary repositories.
 - **Consequences:** Weak target verification commands can weaken target outcomes; configuration is operator-trusted. Changing verification commands no longer requires an engine code change.
 
@@ -36,7 +37,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Context:** Safe stop/resume, lineage, auditability, and reliability metrics require durable local records without infrastructure.
 - **Decision:** Store one workflow directory under gitignored `var/workflows/<id>/` with atomic `state.json`, append-only `events.jsonl` (sequence, timestamp, actor, workflow/task identity, type, outcome, origin, detail), hashed artifacts, and redacted provider outputs. Compute metrics from events rather than a separate reporting subsystem.
 - **Rationale:** Files and JSON/JSONL are sufficient for a local prototype and avoid databases, queues, and event-sourcing frameworks.
-- **Consequences:** Single-writer local audit only; not WORM, RBAC, or distributed storage. Concurrent resumes are unsupported.
+- **Consequences:** Single-writer local audit only; not WORM, RBAC, or distributed storage. A per-workflow `flock` refuses a concurrent resume, decision, or apply.
 
 ## D4: CLI approval and clarification checkpoints
 
@@ -78,13 +79,13 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 ## D10: Bundled skills location and `DETENT_HOME`
 
 - **Context:** When Detent orchestrates an external repository, the target repository may not contain Detent's lifecycle skills or `.claude/skills` symlinks.
-- **Decision:** Load and validate skills from a separate skills root: `DETENT_HOME` when set, otherwise executable ancestors, otherwise the current working directory. `Engine.SkillsRoot` defaults to `RepoRoot` only for direct unit-test construction. Prompts embed canonical skill content directly.
+- **Decision:** Load and validate skills from a separate skills root: `DETENT_HOME` when set, otherwise executable ancestors, identified by `.agents/skills/CONTRACT.md`. The current working directory (the target) is not a fallback, so a target cannot replace the governing instructions. `Engine.SkillsRoot` defaults to `RepoRoot` only for direct unit-test construction. Prompts embed canonical skill content directly.
 - **Rationale:** Keeps target repositories free of Detent internals while making the built binary usable from any target directory.
 - **Consequences:** Running an installed binary outside this checkout needs `DETENT_HOME` (or an adjacent `.agents/skills`) and fails with actionable guidance when not found.
 
 ## D11: macOS-only verification sandbox
 
-- **Decision:** Run verification commands under `/usr/bin/sandbox-exec` with an allow-by-default profile and targeted denials (network except loopback/Ollama port, keychain/Apple events, reads under `/Users`/`/Volumes`, writes outside workspace/cache/temp, `.git` writes, JVM attach exceptions, ancestor metadata reads). Non-macOS hosts fail closed for real verification.
+- **Decision:** Run verification commands under `/usr/bin/sandbox-exec` with an allow-by-default profile and targeted denials (network except loopback/Ollama port, keychain/Apple events, reads under `/Users`/`/Volumes`, writes outside workspace/cache/temp, `.git` and `.claude` writes, JVM attach exceptions, ancestor metadata reads). Non-macOS hosts fail closed for real verification.
 - **Rationale:** Reuses native macOS isolation without adding container/system dependencies.
 - **Consequences:** Sandbox-exec is deprecated; system files, shared temp directories, other loopback services, and ignored workspace paths remain outside complete isolation. Cross-platform sandboxing is deferred.
 
@@ -92,3 +93,9 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 - **Decision:** Simplified engine architecture, configurable approval policies, quota-aware fallback, selective replanning, human-readable workflow names, GitHub Issues/PR integration, improved one-shot execution, noninteractive clarification, workflow visualization, advanced metrics/provider comparison, cross-platform sandboxing, HTTP API/dashboard, distributed execution, and adaptive model routing are deferred roadmap items and are not implemented by the standalone migration.
 - **Consequences:** They require explicit authorization and design decisions before implementation; backlog management is handled separately.
+
+## D13: Workspace hardening against target and agent content
+
+- **Decision:** Do not copy the target's `.claude/settings*.json` into the workspace; fail on provider-written `.gitignore` changes and on nested Git repositories; commit only the policy-checked index; remove and fail on Claude settings found before any provider launch. A command whose descendants keep its output open is a failure.
+- **Rationale:** Orchestrating external repositories makes their settings and agent-written Git metadata a trust boundary.
+- **Consequences:** Tasks cannot add `.gitignore` or `.gitattributes` files. Targets whose verification creates a Git repository inside the workspace are refused.
