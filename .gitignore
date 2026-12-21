@@ -1,0 +1,32 @@
+# Go build outputs and reports
+bin/
+build/
+*.test
+coverage.out
+
+# Runtime state, events, workspaces, artifacts (required at runtime, never committed)
+var/
+
+# IDEs and editors
+.idea/
+*.iml
+.ipr
+.iws
+.vscode/
+.zed/
+.classpath
+.project
+.settings/
+out/
+
+# OS
+.DS_Store
+
+# Logs
+*.log
+
+# Local secrets
+.env
+.env.*
+*.pem
+*.key

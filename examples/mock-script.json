@@ -1,0 +1,210 @@
+{
+  "tasks": {
+    "requirements": [
+      {
+        "result": {
+          "status": "COMPLETED",
+          "summary": "Requirements captured for the example target.",
+          "artifacts": [
+            {
+              "name": "requirements.md",
+              "content": "Update the example target README and record a change note."
+            }
+          ],
+          "findings": [],
+          "open_questions": [],
+          "tasks": []
+        }
+      }
+    ],
+    "architecture": [
+      {
+        "result": {
+          "status": "COMPLETED",
+          "summary": "Keep the change minimal and deterministic.",
+          "artifacts": [
+            {
+              "name": "design.md",
+              "content": "Modify README.md and notes/changes.md within the configured write scopes."
+            }
+          ],
+          "findings": [],
+          "open_questions": [],
+          "tasks": []
+        }
+      }
+    ],
+    "planning": [
+      {
+        "result": {
+          "status": "COMPLETED",
+          "summary": "Plan with two independent read-only review tasks.",
+          "artifacts": [
+            {
+              "name": "plan.md",
+              "content": "Implement, test, document, review in parallel pairs, then release."
+            }
+          ],
+          "findings": [],
+          "open_questions": [],
+          "tasks": [
+            {
+              "key": "impl",
+              "title": "Implement change",
+              "skill": "implementation",
+              "objective": "Update the example README.",
+              "depends_on": [],
+              "mutating": true,
+              "write_scope": ["README.md"],
+              "max_attempts": 2,
+              "high_impact": false
+            },
+            {
+              "key": "tests",
+              "title": "Validate change",
+              "skill": "testing",
+              "objective": "Validate the example update.",
+              "depends_on": ["impl"],
+              "mutating": false,
+              "write_scope": [],
+              "max_attempts": 2,
+              "high_impact": false
+            },
+            {
+              "key": "docs",
+              "title": "Document change",
+              "skill": "documentation",
+              "objective": "Record the change note.",
+              "depends_on": ["impl"],
+              "mutating": true,
+              "write_scope": ["notes/"],
+              "max_attempts": 2,
+              "high_impact": false
+            },
+            {
+              "key": "review-a",
+              "title": "Review correctness",
+              "skill": "review",
+              "objective": "Review the change for correctness.",
+              "depends_on": ["tests", "docs"],
+              "mutating": false,
+              "write_scope": [],
+              "max_attempts": 2,
+              "high_impact": false
+            },
+            {
+              "key": "review-b",
+              "title": "Review risk",
+              "skill": "review",
+              "objective": "Review the change for risk and policy compliance.",
+              "depends_on": ["tests", "docs"],
+              "mutating": false,
+              "write_scope": [],
+              "max_attempts": 2,
+              "high_impact": false
+            },
+            {
+              "key": "release",
+              "title": "Release readiness",
+              "skill": "release",
+              "objective": "Assess release readiness.",
+              "depends_on": ["review-a", "review-b"],
+              "mutating": false,
+              "write_scope": [],
+              "max_attempts": 2,
+              "high_impact": false
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "skills": {
+    "implementation": [
+      {
+        "result": {
+          "status": "COMPLETED",
+          "summary": "Updated the example README.",
+          "artifacts": [],
+          "findings": [],
+          "open_questions": [],
+          "tasks": []
+        },
+        "writes": {
+          "README.md": "# Detent example target\n\nUpdated by the Detent orchestration example.\n"
+        }
+      }
+    ],
+    "testing": [
+      {
+        "result": {
+          "status": "COMPLETED",
+          "summary": "Change validated.",
+          "artifacts": [
+            {
+              "name": "tests.md",
+              "content": "Verification commands cover the example target."
+            }
+          ],
+          "findings": [],
+          "open_questions": [],
+          "tasks": []
+        }
+      }
+    ],
+    "documentation": [
+      {
+        "result": {
+          "status": "COMPLETED",
+          "summary": "Recorded the change note.",
+          "artifacts": [
+            {
+              "name": "docs.md",
+              "content": "Documented README update."
+            }
+          ],
+          "findings": [],
+          "open_questions": [],
+          "tasks": []
+        },
+        "writes": {
+          "notes/changes.md": "# Change notes\n\n- Updated README.md through Detent.\n"
+        }
+      }
+    ],
+    "review": [
+      {
+        "result": {
+          "status": "APPROVED",
+          "summary": "Example change approved.",
+          "artifacts": [
+            {
+              "name": "review.md",
+              "content": "No blocking findings."
+            }
+          ],
+          "findings": ["no blocking findings"],
+          "open_questions": [],
+          "tasks": []
+        }
+      }
+    ],
+    "release": [
+      {
+        "result": {
+          "status": "READY",
+          "summary": "Example release ready.",
+          "artifacts": [
+            {
+              "name": "release.md",
+              "content": "All gates passed; changes are ready to apply."
+            }
+          ],
+          "findings": [],
+          "open_questions": [],
+          "tasks": []
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,324 @@
+package main
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/imhttran/Detent/internal/state"
+)
+
+// TestStandaloneCLIWorkflowExample drives the standalone CLI against a copy of
+// the minimal example target repository using the deterministic mock provider.
+// It exercises configuration loading, bundled skill discovery, approvals,
+// retry/rollback, verification, isolation, application, events, and metrics.
+func TestStandaloneCLIWorkflowExample(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("real verification sandbox requires macOS sandbox-exec")
+	}
+	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
+		t.Skip("macOS sandbox-exec not available")
+	}
+	detentRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DETENT_HOME", detentRoot)
+	source := filepath.Join(detentRoot, "examples", "target-repo")
+	target := t.TempDir()
+	if err := copyTree(source, target); err != nil {
+		t.Fatal(err)
+	}
+	standaloneGit(t, target, "init", "-b", "main")
+	standaloneGit(t, target, "add", "-A")
+	standaloneGit(t, target, "commit", "-m", "baseline")
+	beforeHead := standaloneGit(t, target, "rev-parse", "HEAD")
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	origStdin := os.Stdin
+	os.Stdin = devNull
+	defer func() { os.Stdin = origStdin }()
+
+	t.Chdir(target)
+	varRoot := filepath.Join(target, "var")
+	mockScript := filepath.Join(detentRoot, "examples", "mock-script.json")
+
+	if code := run([]string{
+		"run", "--provider", "mock", "--mock-script", mockScript,
+		"--request", "Update the example README and record a change note.",
+		"--inject-fault", "implementation:1:verify_fail",
+	}); code != 0 {
+		t.Fatalf("run exit code = %d", code)
+	}
+	id := singleWorkflowID(t, varRoot)
+	st := loadWorkflow(t, varRoot, id)
+	if st.Status != state.StatusAwaitingHuman || st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalDesign || st.Pending.ApprovalToken == "" {
+		t.Fatalf("unexpected initial design checkpoint: status=%s pending=%+v", st.Status, st.Pending)
+	}
+	if st.Task("requirements") == nil || st.Task("requirements").Status != state.TaskDone {
+		t.Fatalf("requirements did not complete before design checkpoint")
+	}
+	if st.Task("planning") == nil || st.Task("planning").Status != state.TaskPending || st.Task("planning").Attempts != 0 {
+		t.Fatalf("planning ran before design approval: %+v", st.Task("planning"))
+	}
+
+	// Noninteractive resume must stop at the same approval without bypassing it.
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume before approval exit code = %d", code)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalDesign || len(st.Approvals) != 0 {
+		t.Fatalf("approval was bypassed: pending=%+v approvals=%d", st.Pending, len(st.Approvals))
+	}
+	// A wrong operator token must be rejected without changing state.
+	if code := run([]string{
+		"approve", id, "--kind", st.Pending.ApprovalKind, "--revision", strconv.Itoa(st.Pending.Revision),
+		"--subject-hash", st.Pending.SubjectHash, "--task", st.Pending.Task, "--token", "wrong-token",
+	}); code == 0 {
+		t.Fatalf("wrong-token approval unexpectedly succeeded")
+	}
+	approvePendingCLI(t, varRoot, id, "design")
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume after design approval exit code = %d", code)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalPlan {
+		t.Fatalf("expected plan approval checkpoint, pending=%+v", st.Pending)
+	}
+	if len(st.CandidatePlan) != 6 {
+		t.Fatalf("candidate plan = %d tasks, want 6", len(st.CandidatePlan))
+	}
+	approvePendingCLI(t, varRoot, id, "plan")
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume after plan approval exit code = %d", code)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalRelease {
+		t.Fatalf("expected release approval checkpoint, pending=%+v", st.Pending)
+	}
+	impl := st.Task("impl")
+	if impl == nil || impl.Status != state.TaskDone || impl.Attempts != 2 {
+		t.Fatalf("implementation retry state = %+v", impl)
+	}
+	for _, key := range []string{"tests", "docs", "review-a", "review-b"} {
+		task := st.Task(key)
+		if task == nil || task.Status != state.TaskDone {
+			t.Fatalf("task %s not done: %+v", key, task)
+		}
+	}
+	if release := st.Task("release"); release == nil || release.ResultStatus != "READY" {
+		t.Fatalf("release task not awaiting approval with READY result: %+v", release)
+	}
+	// Workspace isolation: source tree is untouched until apply.
+	if data, _ := os.ReadFile(filepath.Join(target, "README.md")); !strings.Contains(string(data), "minimal language-independent") {
+		t.Fatalf("source README changed before apply: %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(target, "notes", "changes.md")); !strings.Contains(string(data), "Initial baseline note") {
+		t.Fatalf("source notes changed before apply: %q", data)
+	}
+	evs := readWorkflowEvents(t, varRoot, id)
+	for _, want := range []struct{ typ, outcome string }{
+		{state.EventWorkflowStarted, "started"},
+		{state.EventVerification, "failed"},
+		{state.EventRollback, "rolled_back"},
+		{state.EventRetry, "scheduled"},
+		{state.EventVerification, "passed"},
+		{state.EventApproval, state.DecisionApproved},
+	} {
+		if !hasWorkflowEvent(evs, want.typ, want.outcome) {
+			t.Fatalf("missing event %s/%s", want.typ, want.outcome)
+		}
+	}
+	if !hasWorkflowEventForTask(evs, "review-a", state.EventTaskCompleted) || !hasWorkflowEventForTask(evs, "review-b", state.EventTaskCompleted) {
+		t.Fatalf("parallel review tasks did not both complete")
+	}
+	var approvals int
+	for _, e := range evs {
+		if e.Type == state.EventApproval {
+			approvals++
+		}
+	}
+	if approvals < 5 {
+		t.Fatalf("approval events = %d, want design/plan request+decision and release request", approvals)
+	}
+
+	approvePendingCLI(t, varRoot, id, "release")
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume after release approval exit code = %d", code)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if st.Status != state.StatusCompleted {
+		t.Fatalf("status = %s, want completed", st.Status)
+	}
+	if release := st.Task("release"); release == nil || release.Status != state.TaskDone {
+		t.Fatalf("release task not done: %+v", release)
+	}
+	finalEvents := readWorkflowEvents(t, varRoot, id)
+	var finalApprovals int
+	for _, e := range finalEvents {
+		if e.Type == state.EventApproval {
+			finalApprovals++
+		}
+	}
+	if finalApprovals < 6 {
+		t.Fatalf("final approval events = %d, want at least 6", finalApprovals)
+	}
+	if code := run([]string{"apply", id}); code != 0 {
+		t.Fatalf("apply exit code = %d", code)
+	}
+	if data, _ := os.ReadFile(filepath.Join(target, "README.md")); !strings.Contains(string(data), "Updated by the Detent orchestration example") {
+		t.Fatalf("approved README not applied: %q", data)
+	}
+	if data, _ := os.ReadFile(filepath.Join(target, "notes", "changes.md")); !strings.Contains(string(data), "Updated README.md through Detent") {
+		t.Fatalf("approved notes not applied: %q", data)
+	}
+	if afterHead := standaloneGit(t, target, "rev-parse", "HEAD"); afterHead != beforeHead {
+		t.Fatalf("apply must not commit to the source repository")
+	}
+	if code := run([]string{"status", id}); code != 0 {
+		t.Fatalf("status exit code = %d", code)
+	}
+	if code := run([]string{"metrics"}); code != 0 {
+		t.Fatalf("metrics exit code = %d", code)
+	}
+	metricsEvents, err := state.ScanWorkflowEvents(varRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := state.ComputeMetrics(metricsEvents)
+	if m.Workflows != 1 || m.CompletedWorkflows != 1 || m.RetryEvents != 1 || m.RollbackEvents < 1 {
+		t.Fatalf("unexpected metrics: %+v", m)
+	}
+}
+
+func approvePendingCLI(t *testing.T, varRoot, id, kind string) {
+	t.Helper()
+	st := loadWorkflow(t, varRoot, id)
+	if st.Pending == nil || st.Pending.ApprovalKind != kind {
+		t.Fatalf("no pending %s approval: %+v", kind, st.Pending)
+	}
+	args := []string{
+		"approve", id, "--kind", st.Pending.ApprovalKind,
+		"--revision", strconv.Itoa(st.Pending.Revision),
+		"--subject-hash", st.Pending.SubjectHash,
+		"--token", st.Pending.ApprovalToken,
+	}
+	if st.Pending.Task != "" {
+		args = append(args, "--task", st.Pending.Task)
+	}
+	if code := run(args); code != 0 {
+		t.Fatalf("approve %s exit code = %d", kind, code)
+	}
+}
+
+func singleWorkflowID(t *testing.T, varRoot string) string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(varRoot, "workflows"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatalf("workflow directories = %d, want 1", len(entries))
+	}
+	return entries[0].Name()
+}
+
+func loadWorkflow(t *testing.T, varRoot, id string) *state.State {
+	t.Helper()
+	st, err := state.NewStore(varRoot, id).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func readWorkflowEvents(t *testing.T, varRoot, id string) []state.Event {
+	t.Helper()
+	evs, err := state.ReadEvents(state.NewStore(varRoot, id).EventsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
+}
+
+func hasWorkflowEvent(evs []state.Event, typ, outcome string) bool {
+	for _, e := range evs {
+		if e.Type == typ && (outcome == "" || e.Outcome == outcome) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWorkflowEventForTask(evs []state.Event, task, typ string) bool {
+	for _, e := range evs {
+		if e.Task == task && e.Type == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		if err := out.Close(); err != nil {
+			return err
+		}
+		return os.Chmod(target, info.Mode().Perm())
+	})
+}
+
+func standaloneGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	base := []string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.hooksPath=/dev/null"}
+	cmd := exec.Command("git", append(base, args...)...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, strings.TrimSpace(string(out)))
+	}
+	return strings.TrimSpace(string(out))
+}

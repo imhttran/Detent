@@ -1,0 +1,51 @@
+# Implementation Plan and Roadmap
+
+Related: [PRD](PRD.md), [DECISIONS](DECISIONS.md), [README](../README.md), [AGENTS](../AGENTS.md).
+
+## 1. Completed migration
+
+Detent was extracted from its previous monorepo into a standalone Go project:
+
+1. Extracted the Go orchestration source, tests, provider adapters, workflow engine, state/events/metrics, approvals, workspace/sandbox, lifecycle skills, installation script, hooks, and CI into the standalone repository.
+2. Renamed the module to `github.com/imhttran/Detent`, the executable to `detent`, and the target layout to `cmd/detent` and `internal/`.
+3. Added `detent.json` target configuration for verification commands, reports, authorized write scopes, extra protected paths, and brownfield paths.
+4. Removed monorepo-specific module paths, verification commands, report paths, workflow scenarios, write scopes, and source repository references.
+5. Generalized verification, infrastructure-failure classification, brownfield detection, policy checks, and prompts to be target-agnostic.
+6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the macOS verification sandbox.
+7. Established standalone Makefile, CI, `.gitignore`, `.editorconfig`, hooks, skills, and consolidated documentation.
+
+## 2. Current verification gates
+
+- `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, `go test ./...`, `go test -race ./...`, coverage, and build verification.
+- `make install-hooks`: repository-local `core.hooksPath=.githooks`.
+- `make install-skills`: idempotent relative skill symlink installation.
+- `make smoke`: opt-in read-only real-provider smoke test; consumes provider quota and is never run automatically.
+- `make preflight`: fail-closed real-provider and sandbox preflight before real-provider workflow execution.
+- Deterministic tests must not require network, credentials, or local machine state; the macOS-only end-to-end sandbox test skips elsewhere.
+
+## 3. Deferred roadmap
+
+The following enhancements are explicitly deferred and are **not implemented** in this standalone migration. Backlog management is handled separately; no GitHub issues were created as part of the migration.
+
+| Item                                                 | Status   | Scope summary                                                                                                                      |
+| ---------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Simplified engine architecture                       | Deferred | Reduce engine coordination complexity while preserving governance behavior and regression coverage.                                |
+| Configurable approval policies                       | Deferred | Operator-defined rules for which checkpoint kinds or risk classes require human approval beyond the current mandatory checkpoints. |
+| Quota-aware provider fallback                        | Deferred | Use provider quota/availability signals to choose eligible fallback timing without weakening retry or approval budgets.            |
+| Selective replanning                                 | Deferred | Replan only affected tasks rather than rerunning the entire task graph after upstream changes or review changes.                   |
+| Human-readable workflow names                        | Deferred | Optional descriptive workflow labels alongside the generated workflow ID.                                                          |
+| GitHub Issues and pull request integration           | Deferred | Optional issue/PR creation and updates; must not bypass human approval or apply boundaries.                                        |
+| Improved one-shot execution                          | Deferred | Refine provider one-shot prompt/result handling and diagnostics without adding a custom agent loop.                                |
+| Noninteractive clarification                         | Deferred | Operator-side answer submission for clarification checkpoints beyond the current TTY-only path.                                    |
+| Workflow visualization                               | Deferred | Local visualization of task graphs, states, and checkpoints without adding an unapproved service boundary.                         |
+| Advanced metrics and provider performance comparison | Deferred | Per-model/per-provider latency, attempt, and outcome breakdowns plus provider comparison reporting.                                |
+| Cross-platform sandboxing                            | Deferred | Non-macOS verification isolation to replace the deprecated macOS-only `sandbox-exec` profile.                                      |
+| HTTP API and dashboard                               | Deferred | Optional operator API/UI outside the current CLI-only design.                                                                      |
+| Distributed execution                                | Deferred | Multi-host scheduling or shared state beyond the single-writer local store.                                                        |
+| Adaptive model routing                               | Deferred | Dynamic model selection based on task type, cost, or performance; provider configuration remains explicit today.                   |
+
+## 4. Near-term follow-ups (not scheduled)
+
+- Evaluate replacing the deprecated macOS sandbox profile with a supported isolation mechanism across platforms.
+- Add noninteractive clarification answers once an operator-side token/state design is approved.
+- Expand metrics reporting while keeping event-derived calculation and local state semantics.

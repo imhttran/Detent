@@ -1,0 +1,128 @@
+# Requirements and Architecture
+
+Detent is a standalone, lightweight agentic software-engineering workflow orchestrator. It orchestrates **external target repositories** while keeping deterministic control of scheduling, approvals, verification, policy, state, recovery, and metrics in Go. Decisions and trade-offs are in [DECISIONS.md](DECISIONS.md); roadmap items are in [PLAN.md](PLAN.md).
+
+## 1. Goals and non-goals
+
+Goals:
+
+- Turn a requirement into a reviewable engineering outcome through a fixed lifecycle of requirements, optional brownfield impact analysis, architecture, planning, scoped implementation, testing, documentation, review, and release readiness.
+- Keep agents out of governance: they reason, design, plan, implement, review, and document; Detent owns all gates and state transitions.
+- Remain target-agnostic: target verification commands, report paths, authorized write scopes, protected paths, and brownfield paths come from the target repository's `detent.json`.
+- Work locally with the Go standard library, local files, Git, and Claude Code; require no database, queue, service, dashboard, authentication layer, or external orchestration platform.
+- Preserve deny-by-default security boundaries: provider tool restrictions, allowlisted provider environments, secret redaction, isolated workspace copies, write-scope and protected-path checks, and sandboxed verification.
+
+Non-goals:
+
+- Target business implementations or hardcoded target verification commands.
+- Custom LLM conversation loops, tool dispatchers, MCP servers, or shell tools for provider tasks.
+- Hosted approval services, enterprise RBAC/SSO, HTTP APIs/dashboards, distributed execution, Docker/Kubernetes, or persistence beyond local files.
+- Replacing the target repository's own build/test tooling.
+
+## 2. Functional requirements
+
+### FR-1 Workflow lifecycle and task graph
+
+- Seed tasks are `requirements`, optional `impact` for brownfield work, `architecture`, and `planning`.
+- Planning returns a task graph validated before approval: valid canonical skills, unique task keys with no seed collisions, acyclic dependencies, required lifecycle coverage (`implementation`, `testing`, `documentation`, `review`, `release`), at least one mutating implementation, exactly one read-only release task that transitively depends on every other planned task, valid retry budgets (1–3), valid write scopes, and scopes within operator-authorized write scopes.
+- Dependency-ready read-only tasks execute in batches of at most two; any ready mutating or `high_impact` task runs exclusively. Batch results synchronize before dependency advancement.
+- Each provider task runs in a fresh context and returns strict JSON matching the skill result contract.
+
+### FR-2 Target configuration
+
+A target repository provides `detent.json` at its root with strict JSON validation:
+
+- `verification`: required `verify` (per mutating task) and `verify_all` (release gate) argv arrays; optional `format`, `warm` (default `verify_all`), `baseline` (default `verify`), and `infrastructure_patterns`. Commands are executed directly without a shell.
+- `reports`: workspace-relative report paths included in release evidence.
+- `authorized_write_scopes`: required non-empty repository-relative scope list bounding every planned write scope and changed file.
+- `protected_paths`: additional paths protected from agent edits on top of the built-in protected set.
+- `brownfield_paths`: existing paths that trigger optional impact analysis, together with brownfield request wording.
+
+The target repository is the current working directory; runtime state lives in its gitignored `var/`. Detent skills are loaded from the Detent checkout (`DETENT_HOME`, executable ancestors, or current directory), not from the target repository.
+
+### FR-3 Providers
+
+- Primary: one-shot Claude Code `-p` using `claude --model sonnet` (configurable), existing subscription login, no Anthropic API key, restricted tool set, no shell/MCP, strict JSON schema, allowlisted environment.
+- Fallback: `ollama launch claude --model deepseek-v4.1-flash:1214-cloud --yes -- <same flags>` with isolated temporary HOME/Claude configuration and existing Ollama authentication.
+- Mock: deterministic scripted provider for tests and dry runs, labeled `MOCK`; injected faults are labeled `CONTROLLED_FAULT`.
+- `preflight` fails closed and keys records by profile, CLI version, model, arguments, and sandbox profile digest. A missing/stale primary record refuses real runs; a failed fallback record disables fallback.
+
+### FR-4 Approvals and clarifications
+
+- Design, task graph, high-impact task diff/artifact, and release readiness always require human approval.
+- Decisions bind to workflow ID, plan revision, checkpoint kind, subject hash, and task where present; stale or duplicate approvals are rejected.
+- Interactive decisions use a TTY prompt. Noninteractive `approve`/`reject` require the pending checkpoint's per-checkpoint operator token, stored only in engine state and never exposed to provider environments or prompts.
+- Any result with `open_questions` creates a clarification checkpoint, blocks dependent work, rolls back mutating edits, does not consume an attempt, and permits at most two rounds per task per revision. Clarification answers currently require a TTY.
+
+### FR-5 Policy and security
+
+- Workspace creation copies non-ignored files listed by `git ls-files -co --exclude-standard`, preserves modes and symlinks, and keeps the Git directory outside the workspace copy.
+- Changed paths are checked for protected paths, declared write scope, authorized write scope, read-only integrity, and secret-like added lines before verification or execution.
+- The target source fingerprint is checked around workspace creation, during mutating verification, and before `apply`.
+- Provider subprocesses use allowlisted environments; outputs and errors are redacted for secrets and token-shaped values.
+- Verification commands run under `/usr/bin/sandbox-exec` on macOS with a cleared cache-isolated environment, process-group cancellation, timeout, and targeted denials for network, keychain, Apple events, Ollama port, reads under `/Users`/`/Volumes`, and writes outside workspace/cache/temp.
+
+### FR-6 Verification and release
+
+- Every mutating task runs configured `format` (if any), policy checks, configured `verify`, and source-fingerprint checks; failures roll back and feed retry/fallback logic.
+- Read-only tasks are verified to leave the workspace clean.
+- Release runs configured `verify_all`, then requires human approval of the cumulative diff hash.
+- `apply` checks completed status, release approval binding, clean workspace, and source fingerprint before applying the cumulative diff with `git apply`; it never commits.
+
+### FR-7 Retry, fallback, rollback, replanning, and recovery
+
+- Per-task attempts are bounded (1–3, default 2) with corrective feedback.
+- Deterministic failures retry primary only; policy/permission failures fail immediately; infrastructure failures fail without retry/fallback.
+- Only timeout/unavailable failures are fallback-eligible after primary attempts are exhausted and fallback is enabled.
+- Mutating failures, policy violations, verification failures, rejected/stale approvals, and graceful stops restore the last workspace checkpoint.
+- Review `CHANGES_REQUIRED` or changed upstream artifact digests trigger at most one replan (two plan revisions total) with fresh approval.
+- `SIGINT`/`SIGTERM` stop process groups, restore attempt budgets for in-flight tasks, persist stopped state, and allow resume. Failed workflows resume only with pending-free, recoverable failed tasks that have remaining budget.
+
+### FR-8 State, audit, and metrics
+
+- Atomic `state.json`, append-only `events.jsonl` with monotonic sequence numbers, hashed artifacts, and redacted provider raw outputs under `var/workflows/<id>/`.
+- `detent status <id>` prints persisted state JSON; `detent metrics` derives reliability metrics from all event logs.
+- Audit guarantees are local traceability, not WORM, RBAC, or distributed immutability.
+
+### FR-9 Skills and operations
+
+- Canonical skills and contract live in `.agents/skills/`; `.claude/skills/<name>` are relative symlinks; `CLAUDE.md` imports `AGENTS.md`.
+- Makefile provides build, run, format, lint, test, race, coverage, verify, clean, install-hooks, install-skills, verify-skills, test-scripts, setup, preflight, and smoke targets.
+- Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify`.
+- CI verifies the standalone Go module on Ubuntu without provider credentials.
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+    OP([Operator]) --> CLI[detent CLI]
+    CLI --> CFG[detent.json config]
+    CLI --> ENG[workflow engine]
+    ENG --> SKILLS[canonical skills]
+    ENG --> PROV[provider adapter]
+    PROV --> CLAUDE[Claude Code primary]
+    PROV --> OLLAMA[Ollama Claude fallback]
+    PROV --> MOCK[mock provider]
+    ENG --> WS[workspace copy + policy + sandbox]
+    ENG --> STATE[state, events, artifacts, metrics]
+    WS --> TARGET[(target repository)]
+```
+
+Package responsibilities:
+
+- `cmd/detent`: CLI commands, config/skills discovery, operator flows, signals.
+- `internal/config`: strict target config loading and validation.
+- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier.
+- `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
+- `internal/workspace`: workspace copy, Git checkpoints/apply, policy, secret scan, sandbox/exec runner, probes.
+- `internal/state`: atomic state, event log, artifacts, metrics.
+- `internal/skill`: canonical skill loading, strict result validation, JSON schema generation.
+
+## 4. Risks and limitations
+
+- `/usr/bin/sandbox-exec` is macOS-only and deprecated; non-macOS hosts cannot run real verification sandboxing.
+- Workspace copies are not OS security boundaries; provider tool restrictions and preflight are part of the boundary.
+- The sandbox allows by default with targeted denials; system files, shared temp directories, other loopback services, and ignored workspace paths have documented limits.
+- Local state is single-writer and not tamper-evident beyond local files; concurrent workflow resumes are unsupported.
+- Target verification commands are trusted operator configuration; a target config can weaken its own verification if the operator configures weak commands.
+- Real-provider execution depends on local CLIs, authentication, and quota; CI and deterministic tests use the mock provider and injected verifiers.

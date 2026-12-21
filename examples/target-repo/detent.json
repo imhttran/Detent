@@ -1,0 +1,10 @@
+{
+  "verification": {
+    "format": ["./scripts/format.sh"],
+    "verify": ["./scripts/verify.sh"],
+    "verify_all": ["./scripts/verify-all.sh"]
+  },
+  "reports": ["reports/verify.txt"],
+  "authorized_write_scopes": ["README.md", "notes/"],
+  "protected_paths": ["scripts/"]
+}
