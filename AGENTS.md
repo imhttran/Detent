@@ -64,13 +64,11 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 ## 9. Git and Workspace Governance
 
-- Follow [Git Workflow](docs/GIT-WORKFLOW.md) before
-  making repository changes.
+- Follow [Git Workflow](docs/GIT-WORKFLOW.md) before making repository changes; it defines the canonical development worktree location and the separation from Detent-managed runtime workspaces.
 - Never implement or commit directly on `main`.
 - Create a dedicated branch for each issue.
-- Use isolated Git worktrees for automated and
-  concurrent agent execution.
-- Preserve existing user changes and active worktrees.
+- Use isolated Git worktrees for automated and concurrent agent execution, following the canonical development worktree location policy in [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) and reusing existing worktrees when resuming a task.
+- Preserve existing user changes, active worktrees, and nonconforming worktrees.
 - Open a pull request for all changes.
 - Do not bypass required verification or approval gates.
 - Do not merge without explicit authorization.

@@ -36,7 +36,7 @@ Use the latest verified `origin/main` as the starting baseline unless an approve
 
 ### Workspace isolation
 
-- Use a dedicated Git worktree for automated or concurrent agent execution.
+- Use a dedicated Git worktree for automated or concurrent agent execution at the canonical development worktree location below.
 - Each mutating workflow must own its branch and worktree.
 - Do not share a mutable checkout between independently executing agents.
 - Do not switch branches in another agent's worktree.
@@ -44,12 +44,35 @@ Use the latest verified `origin/main` as the starting baseline unless an approve
 - Never stash, reset, clean, or delete another agent's work without authorization.
 - Read-only reviews may operate against an immutable commit or existing verified baseline.
 
+### Development worktree location
+
+- Use `<workspace-root>/worktrees/<repository-name>/<task-name>` as the canonical location for development worktrees, where `<repository-name>` is the primary repository directory name.
+- Derive `<workspace-root>` from the parent directory of the primary repository checkout. Do not hardcode a user-specific absolute path.
+- Create development worktrees outside the primary repository; do not place persistent development worktrees inside it, under `var/`, or in system temporary directories.
+- Use `<issue-number>-<description>` for issue-related tasks or a descriptive name for approved work without an issue.
+- Inspect existing worktrees with `git worktree list` before creating a new one, and reuse the existing worktree and branch when resuming a task.
+- Preserve active worktrees and existing nonconforming worktrees. Do not migrate, delete, or relocate them as part of this policy; apply the canonical location only to newly created worktrees.
+- Development worktrees are separate from Detent-managed runtime workspaces such as `var/workspaces/`. This policy does not change runtime workspace configuration, isolation, or cleanup.
+
+Example:
+
+```text
+<workspace-root>/
+├── Detent/
+└── worktrees/
+    └── Detent/
+        ├── 9-simplify-engine/
+        └── git-hooks-staged-validation/
+```
+
+`git worktree list` shows existing worktrees and their branch ownership before starting or resuming work.
+
 ### Implementation lifecycle
 
 1. Inspect Git status and active worktrees.
 2. Identify the GitHub issue and its acceptance criteria.
 3. Fetch the current remote baseline.
-4. Create the issue-specific branch and isolated worktree.
+4. Create the issue-specific branch and isolated worktree at the canonical development worktree location.
 5. Implement the approved scope.
 6. Run required verification gates.
 7. Commit and push the issue branch.
