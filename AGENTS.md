@@ -27,9 +27,9 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 ## 4. Testing and verification
 
-- Use the root Makefile (`make help`). Fresh clone: `make install-hooks`, `make install-skills`, `make install-config`, `make verify`.
-- `make verify` runs skill/script validation, formatting checks, `go vet`, automated tests, race detection, coverage, and build verification. Never disable tests, weaken or suppress `go vet`/race detection, skip verification gates, or silently raise retry budgets. Fix root causes or report blockers.
-- Deterministic tests must not require network access, provider credentials, or local machine state. Real-provider smoke tests are opt-in and read-only (`RUN_PROVIDER_SMOKE=1` or `make smoke`) and cover both primary and fallback profiles. The standalone CLI example test uses the deterministic mock provider and real macOS sandbox when available; it skips on non-macOS hosts.
+- Use the root Makefile (`make help`). Fresh clone: `make install-hooks`, `make install-skills`, `make verify`.
+- `make verify` is the complete local verification gate: skill/script validation, formatting checks, `go vet`, automated tests, race detection, coverage, and build verification. `make verify-linux` runs the platform-independent CI gate; `make verify-macos` runs only macOS-specific checks (Darwin compilation, `sandbox-exec` integration, workspace/process/TTY behavior, and setup-script portability) and fails on non-macOS hosts. Never disable tests, weaken or suppress `go vet`/race detection, skip verification gates, or silently raise retry budgets. Fix root causes or report blockers.
+- Deterministic tests must not require network access, provider credentials, or local machine state. Real-provider smoke tests are opt-in and read-only (`RUN_PROVIDER_SMOKE=1` or `make smoke`) and cover both primary and fallback profiles; never run them in CI. The standalone CLI example test uses the deterministic mock provider and real macOS sandbox when available; it skips on non-macOS hosts and must execute in the required macOS CI job.
 - Every behavior change needs automated tests. Concurrency tests use channels and `sync` primitives rather than arbitrary sleeps. Report what was actually run and observed; if something could not run, say why.
 
 ## 5. Autonomous execution policy

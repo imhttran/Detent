@@ -61,15 +61,20 @@ Use the latest verified `origin/main` as the starting baseline unless an approve
 
 `make install-hooks` sets `core.hooksPath=.githooks` for this repository only; global Git configuration is not changed.
 
-`pre-commit` checks the staged content, not the working tree, so partially staged files are judged by what will be committed. It rejects:
+`pre-commit` checks the staged index, not the working tree, so partially staged files are judged by what will be committed. It rejects staged whitespace errors and unresolved merge-conflict markers. It never modifies or stages files; stage the corrected file after fixing an error (`git add -p` keeps a partial staging).
 
-- whitespace errors and merge-conflict markers;
-- staged Go files that are not `gofmt`-formatted or do not parse;
-- staged shell scripts (`sh`, `dash` or `bash` shebang, or `.sh` without a shebang) with syntax errors.
+`pre-push` runs `make verify`, which covers Go formatting, `go vet`, tests, race detection, coverage, setup scripts, skills, and build verification.
 
-It never modifies or stages files. To fix a formatting failure, run `gofmt -w <file>` and stage the result (`git add -p` keeps a partial staging).
+### Verification and CI
 
-`pre-push` runs `make verify`.
+Verification responsibilities are split by platform:
+
+- **Local verification:** `make verify` remains the complete local gate (skills and setup scripts, Go formatting and `go vet`, tests, race detector, coverage, and build). On macOS, `make verify-macos` additionally runs the opt-in `sandbox-exec` integration test and targeted macOS checks. Local verification never requires live provider credentials.
+- **Ubuntu CI:** runs `make verify-linux` for the complete platform-independent gate and `git diff --check`, and publishes the coverage report. macOS-only sandbox tests skip on Linux as designed.
+- **macOS CI:** runs `make verify-macos` only, covering macOS compilation, `sandbox-exec` integration, standalone sandbox workflow execution, workspace/filesystem handling, process lifecycle and cancellation, TTY and approval behavior, and setup-script portability. The job fails if the macOS sandbox is unavailable rather than silently skipping platform tests; it is never optional or `continue-on-error`.
+- **Opt-in live providers:** `make smoke` (`RUN_PROVIDER_SMOKE=1`) is local-only, read-only, consumes provider quota, and never runs in CI. CI uses only deterministic tests, the mock provider, and injected verifiers, and exposes no Claude or Ollama credentials.
+
+GitHub-hosted runner allocation and queueing delays are outside workflow control; optimizing verification steps does not eliminate runner startup latency.
 
 ### Pull request requirements
 
