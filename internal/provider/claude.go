@@ -43,14 +43,6 @@ func PermissionMode(mutating bool) string {
 	return "dontAsk"
 }
 
-func modelFor(cfg Config, profile string) string {
-	binding, err := cfg.Binding(profile)
-	if err != nil {
-		return ""
-	}
-	return binding.Model
-}
-
 // claudeCLIArgs is the single runtime argument builder used by both execution
 // and preflight keying. Native Claude receives --model directly; Ollama-hosted
 // Claude receives the model on the `ollama launch claude` prefix instead.
@@ -122,6 +114,9 @@ type preparedInvocation struct {
 
 func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, error) {
 	cfg = cfg.WithDefaults()
+	if err := cfg.Validate(); err != nil {
+		return preparedInvocation{}, fmt.Errorf("provider: %w", err)
+	}
 	profile := opts.Profile
 	if profile == "" {
 		profile = ProfilePrimary
@@ -195,6 +190,7 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 // InvokeRaw runs one provider invocation and returns the raw result. It is
 // used by preflight probes and tests.
 func InvokeRaw(ctx context.Context, runner workspace.Runner, cfg Config, opts invokeOptions) (workspace.Result, string, error) {
+	cfg = cfg.WithDefaults()
 	inv, err := prepareInvocation(cfg, opts)
 	if err != nil {
 		return workspace.Result{}, "", err
@@ -262,6 +258,9 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 		profile = ProfilePrimary
 	}
 	cfg := c.Config.WithDefaults()
+	if err := cfg.Validate(); err != nil {
+		return Response{}, &Error{Kind: ErrProvider, Message: err.Error()}
+	}
 	binding, berr := cfg.Binding(profile)
 	if berr != nil {
 		return Response{}, &Error{Kind: ErrProvider, Message: berr.Error()}

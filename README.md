@@ -8,24 +8,24 @@ Deterministic Go code owns scheduling, state transitions, approvals, budgets, po
 
 **Implemented** means covered by production code and deterministic tests; **Partial** means implemented with a documented limit; **Planned** means not implemented today. Deferred enhancements are recorded in [docs/PLAN.md](docs/PLAN.md).
 
-| Area                                                                                                                                       | Status                 | Current state                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| CLI and workflow engine                                                                                                                    | Implemented            | Single Go standard-library executable `detent` (`preflight`, `run`, `resume`, `approve`, `reject`, `apply`, `status`, `metrics`). No HTTP/REST API, daemon, or plugin system.                                                                                            |
-| Lifecycle and task graph                                                                                                                   | Implemented            | Seed stages (`requirements`, optional `impact`, `architecture`, `planning`), strict plan validation, dependency-ready scheduling, required lifecycle coverage, release join.                                                                                             |
-| Parallel execution                                                                                                                         | Implemented            | Up to two dependency-ready read-only tasks execute concurrently per batch; mutating tasks run exclusively; joins use explicit dependencies. Limit is fixed in code, not configurable.                                                                                    |
-| Providers                                                                                                                                  | Implemented            | One-shot Claude Code `-p` primary (Sonnet, native subscription), Ollama-hosted Claude fallback (DeepSeek), and deterministic mock. Preflight is fail-closed. Real runs require local CLIs and macOS for the verification sandbox.                                        |
-| Target configuration                                                                                                                       | Implemented            | `detent.json` in the target repository root configures format/verify/verify-all/baseline/warm commands, report paths, authorized write scopes, extra protected paths, and brownfield paths. Commands are argv arrays executed without a shell.                           |
-| Human approvals                                                                                                                            | Implemented            | TTY prompts and noninteractive `approve`/`reject` with a per-checkpoint operator token bound to workflow, revision, kind, subject hash, and task where present.                                                                                                          |
-| Clarifications                                                                                                                             | Partial                | Blocking `open_questions` checkpoint with max two rounds, state/event recording, and requirements rerun. Clarification answers still require a TTY.                                                                                                                      |
-| Retry, fallback, rollback                                                                                                                  | Implemented            | Bounded attempts, corrective feedback, one eligible-failure fallback attempt, checkpoint rollback, configurable infrastructure-failure fail-fast.                                                                                                                        |
-| Stop, resume, recovery                                                                                                                     | Implemented            | Process-group cancellation, graceful stop budget restore, dirty-workspace recovery, failed-workflow resume with remaining budget for eligible tasks; non-recoverable policy/security/limit/infrastructure failures refuse reopen. Single-writer; no distributed locking. |
-| Replanning                                                                                                                                 | Implemented            | Review `CHANGES_REQUIRED` or changed upstream digest triggers a bounded replan (max two plan revisions); all plan tasks rerun.                                                                                                                                           |
-| Policy and verification                                                                                                                    | Implemented            | Write-scope, authorized-scope, protected-path, secret scan, read-only integrity, source fingerprint, sandboxed formatting and configured verification, release evidence. Verification sandbox is macOS-only.                                                             |
-| State, audit, metrics                                                                                                                      | Implemented            | Atomic local `state.json`, append-only `events.jsonl`, hashed artifacts, redacted provider outputs, `status`, event-derived `metrics`. No reporting UI/export.                                                                                                           |
-| Skills                                                                                                                                     | Implemented            | Eight canonical skills in `.agents/skills/`, relative Claude Code symlinks in `.claude/skills/`, `AGENTS.md` canonical, `CLAUDE.md` imports it. EGM remains external and optional.                                                                                       |
-| Standalone packaging                                                                                                                       | Implemented            | Extracted Go module `github.com/imhttran/Detent`, executable `detent`, standalone Makefile/CI/hooks/skills/docs, example target repository, mock end-to-end test.                                                                                                        |
-| HTTP API / web UI                                                                                                                          | Planned / out of scope | No HTTP interface, dashboard, database, queue, RBAC/SSO, or external services.                                                                                                                                                                                           |
-| Noninteractive clarification, enhanced metrics, configurable approval policies, selective replanning, adaptive routing, GitHub integration | Planned                | See [docs/PLAN.md](docs/PLAN.md) deferred roadmap.                                                                                                                                                                                                                       |
+| Area                                                                                                                                       | Status                 | Current state                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLI and workflow engine                                                                                                                    | Implemented            | Single Go standard-library executable `detent` (`preflight`, `run`, `resume`, `approve`, `reject`, `apply`, `status`, `metrics`). No HTTP/REST API, daemon, or plugin system.                                                                                                                                                                                                   |
+| Lifecycle and task graph                                                                                                                   | Implemented            | Seed stages (`requirements`, optional `impact`, `architecture`, `planning`), strict plan validation, dependency-ready scheduling, required lifecycle coverage, release join.                                                                                                                                                                                                    |
+| Parallel execution                                                                                                                         | Implemented            | Up to two dependency-ready read-only tasks execute concurrently per batch; mutating tasks run exclusively; joins use explicit dependencies. Limit is fixed in code, not configurable.                                                                                                                                                                                           |
+| Providers                                                                                                                                  | Implemented            | One-shot Claude Code `-p` harness with role-configurable provider identity: default primary Ollama-hosted Claude (DeepSeek `deepseek-v4.1-flash:1214-cloud`), default fallback native Claude Code (`sonnet`); either identity can fill either role. Deterministic mock included. Preflight is fail-closed. Real runs require local CLIs and macOS for the verification sandbox. |
+| Target configuration                                                                                                                       | Implemented            | `detent.json` in the target repository root configures format/verify/verify-all/baseline/warm commands, report paths, authorized write scopes, extra protected paths, and brownfield paths. Commands are argv arrays executed without a shell.                                                                                                                                  |
+| Human approvals                                                                                                                            | Implemented            | TTY prompts and noninteractive `approve`/`reject` with a per-checkpoint operator token bound to workflow, revision, kind, subject hash, and task where present.                                                                                                                                                                                                                 |
+| Clarifications                                                                                                                             | Partial                | Blocking `open_questions` checkpoint with max two rounds, state/event recording, and requirements rerun. Clarification answers still require a TTY.                                                                                                                                                                                                                             |
+| Retry, fallback, rollback                                                                                                                  | Implemented            | Bounded attempts, corrective feedback, one eligible-failure fallback attempt, checkpoint rollback, configurable infrastructure-failure fail-fast.                                                                                                                                                                                                                               |
+| Stop, resume, recovery                                                                                                                     | Implemented            | Process-group cancellation, graceful stop budget restore, dirty-workspace recovery, failed-workflow resume with remaining budget for eligible tasks; non-recoverable policy/security/limit/infrastructure failures refuse reopen. Single-writer; no distributed locking.                                                                                                        |
+| Replanning                                                                                                                                 | Implemented            | Review `CHANGES_REQUIRED` or changed upstream digest triggers a bounded replan (max two plan revisions); all plan tasks rerun.                                                                                                                                                                                                                                                  |
+| Policy and verification                                                                                                                    | Implemented            | Write-scope, authorized-scope, protected-path, secret scan, read-only integrity, source fingerprint, sandboxed formatting and configured verification, release evidence. Verification sandbox is macOS-only.                                                                                                                                                                    |
+| State, audit, metrics                                                                                                                      | Implemented            | Atomic local `state.json`, append-only `events.jsonl`, hashed artifacts, redacted provider outputs, `status`, event-derived `metrics`. No reporting UI/export.                                                                                                                                                                                                                  |
+| Skills                                                                                                                                     | Implemented            | Eight canonical skills in `.agents/skills/`, relative Claude Code symlinks in `.claude/skills/`, `AGENTS.md` canonical, `CLAUDE.md` imports it. EGM remains external and optional.                                                                                                                                                                                              |
+| Standalone packaging                                                                                                                       | Implemented            | Extracted Go module `github.com/imhttran/Detent`, executable `detent`, standalone Makefile/CI/hooks/skills/docs, example target repository, mock end-to-end test.                                                                                                                                                                                                               |
+| HTTP API / web UI                                                                                                                          | Planned / out of scope | No HTTP interface, dashboard, database, queue, RBAC/SSO, or external services.                                                                                                                                                                                                                                                                                                  |
+| Noninteractive clarification, enhanced metrics, configurable approval policies, selective replanning, adaptive routing, GitHub integration | Planned                | See [docs/PLAN.md](docs/PLAN.md) deferred roadmap.                                                                                                                                                                                                                                                                                                                              |
 
 ## Architecture
 
@@ -36,8 +36,8 @@ flowchart LR
     ENG --> CFG[detent.json target config]
     ENG --> SKILLS[Canonical lifecycle skills]
     ENG --> PROV[Provider adapter]
-    PROV -->|primary profile| PRIMARY[Claude Code one-shot -p]
-    PROV -->|eligible failure fallback| FALLBACK[Ollama-hosted Claude one-shot]
+    PROV -->|primary role (default Ollama DeepSeek)| PRIMARY[Ollama-hosted Claude one-shot]
+    PROV -->|eligible failure fallback (default Claude Sonnet)| FALLBACK[Claude Code one-shot]
     PROV -->|tests and dry runs| MOCK[Deterministic mock provider]
     ENG --> WS[Isolated Git workspace copy]
     WS --> VERIFY[Configured format and verification commands]
@@ -49,15 +49,15 @@ flowchart LR
 
 Detent is organized into small standard-library packages:
 
-| Package              | Responsibility                                                                                                                                                                                      |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cmd/detent`         | CLI parsing, exit codes, signal context, target config and skills discovery, operator commands.                                                                                                     |
-| `internal/config`    | Strict `detent.json` loading and validation for verification commands, reports, authorized write scopes, protected paths, and brownfield paths.                                                     |
-| `internal/workflow`  | Workflow lifecycle, task graph validation, scheduling, approvals, clarifications, retries, fallback, rollback, replanning, stop/resume, release gate, apply, prompt construction, sandbox verifier. |
-| `internal/provider`  | Provider request/response contract, Claude Code primary and Ollama fallback invocation, preflight, error classification, redaction, deterministic mock script provider.                             |
-| `internal/workspace` | Isolated workspace copy, Git checkpoints/rollback/apply, policy checks, secret scan, process-group runner, macOS sandbox profile, sandbox probes.                                                   |
-| `internal/state`     | Atomic `state.json`, append-only event log, artifact storage/digests, workflow IDs, event-derived metrics.                                                                                          |
-| `internal/skill`     | Canonical skill loading/validation, strict result parsing, result status rules, Claude JSON schema generation.                                                                                      |
+| Package              | Responsibility                                                                                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cmd/detent`         | CLI parsing, exit codes, signal context, target config and skills discovery, operator commands.                                                                                                            |
+| `internal/config`    | Strict `detent.json` loading and validation for verification commands, reports, authorized write scopes, protected paths, and brownfield paths.                                                            |
+| `internal/workflow`  | Workflow lifecycle, task graph validation, scheduling, approvals, clarifications, retries, fallback, rollback, replanning, stop/resume, release gate, apply, prompt construction, sandbox verifier.        |
+| `internal/provider`  | Provider request/response contract, role-bound Claude Code and Ollama invocation, provider-specific environment isolation, preflight, error classification, redaction, deterministic mock script provider. |
+| `internal/workspace` | Isolated workspace copy, Git checkpoints/rollback/apply, policy checks, secret scan, process-group runner, macOS sandbox profile, sandbox probes.                                                          |
+| `internal/state`     | Atomic `state.json`, append-only event log, artifact storage/digests, workflow IDs, event-derived metrics.                                                                                                 |
+| `internal/skill`     | Canonical skill loading/validation, strict result parsing, result status rules, Claude JSON schema generation.                                                                                             |
 
 Detent does not implement a custom LLM conversation loop, tool dispatcher, MCP server, or shell tool. Each task is one fresh-context provider invocation; deterministic code owns all workflow decisions.
 
@@ -107,7 +107,7 @@ flowchart TD
 
 - Go matching [`go.mod`](go.mod) (verified locally with Go 1.27.4).
 - Git and GNU Make.
-- For real-provider runs: `claude` (Claude Code) with an existing subscription login, and `ollama` with existing Ollama authentication for the fallback profile. No Anthropic API key or Codex CLI is required.
+- For real-provider runs: `ollama` with existing Ollama authentication (default primary role) and `claude` (Claude Code) with an existing subscription login (default fallback role). Either provider identity can be bound to either role. No Anthropic API key or Codex CLI is required.
 - Real-provider and sandboxed verification runs require macOS because verification uses `/usr/bin/sandbox-exec`. Deterministic tests, the mock provider, and the engine itself work without network, credentials, or local machine state.
 
 ### Fresh clone
@@ -115,12 +115,13 @@ flowchart TD
 ```sh
 make install-hooks     # repository-local core.hooksPath=.githooks
 make install-skills    # idempotent Claude skill symlinks
+make install-config    # create local .env from .env.example when missing (0600)
 make verify            # format, vet, tests, race, coverage, skills/scripts, build
 make build             # builds bin/detent
 ./bin/detent help
 ```
 
-`make setup` runs hooks and skills installation/validation. `make clean` removes build artifacts and preserves `var/` runtime data. No third-party Go dependencies are used, so `go.sum` is not required.
+`make setup` runs hooks, skills, and local config installation/validation. `make install-config` creates `.env` from the tracked `.env.example` only when missing, preserves any existing `.env`, sets permissions to `0600`, and never modifies global shell configuration. `.env` is gitignored; `.env.example` is tracked and contains no credentials. `make clean` removes build artifacts and preserves `var/` runtime data. No third-party Go dependencies are used, so `go.sum` is not required.
 
 ## Target repository configuration
 
@@ -154,36 +155,59 @@ Skills are loaded from the Detent checkout, not from the target repository. Dete
 
 ## Provider configuration
 
-Models and binaries are configured through environment variables. `DETENT_*` names are canonical; legacy `ORCHESTRATOR_*` names are accepted as fallbacks.
+Provider selection is independent of execution role: primary and fallback each bind a provider identity (`claude` or `ollama`) and a model. Built-in defaults are:
 
-| Variable                | Default                          | Notes                                                                                                                          |
-| ----------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `DETENT_PRIMARY_MODEL`  | `sonnet`                         | Primary Claude model argument.                                                                                                 |
-| `DETENT_FALLBACK_MODEL` | `deepseek-v4.1-flash:1214-cloud` | Ollama fallback model.                                                                                                         |
-| `DETENT_CLAUDE_BIN`     | `claude`                         | Primary Claude Code executable.                                                                                                |
-| `DETENT_OLLAMA_BIN`     | `ollama`                         | Fallback `ollama` executable.                                                                                                  |
-| `DETENT_TASK_TIMEOUT`   | `15m`                            | Go duration for a provider task; invalid/non-positive values fall back to default.                                             |
-| `DETENT_MAX_TURNS`      | `50`                             | Positive integer max turns; invalid values fall back to default.                                                               |
-| `DETENT_JAVA_HOME`      | auto-detected Java 21            | Used by sandboxed verification when present.                                                                                   |
-| `DETENT_HOME`           | auto-discovered                  | Detent checkout containing `.agents/skills`.                                                                                   |
-| `OLLAMA_API_KEY`        | unset                            | Forwarded only to the isolated fallback environment when present; never sent to the primary profile and redacted from outputs. |
+| Role     | Provider | Model                            | Invocation                                                               |
+| -------- | -------- | -------------------------------- | ------------------------------------------------------------------------ |
+| Primary  | `ollama` | `deepseek-v4.1-flash:1214-cloud` | `ollama launch claude --model <model> --yes -- <same Claude Code flags>` |
+| Fallback | `claude` | `sonnet`                         | `claude --model <model> <Claude Code flags>`                             |
 
-- **Primary:** native Claude Code `claude` subscription login; no Anthropic API key is required or read.
-- **Fallback:** `ollama launch claude --model deepseek-v4.1-flash:1214-cloud --yes -- <same flags>` with a temporary `HOME`/Claude configuration directory; global `~/.ollama` and Claude settings are not modified.
+Configuration resolves in this precedence order (highest first): explicit CLI options (`--primary-provider`, `--primary-model`, `--fallback-provider`, `--fallback-model`, `--fallback-enabled`), existing process `DETENT_*` environment variables, Detent's operator-controlled `.env`, legacy `ORCHESTRATOR_*` environment variables, then built-in defaults.
+
+| Variable                   | Default                          | Notes                                                                                                                                                          |
+| -------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DETENT_PRIMARY_PROVIDER`  | `ollama`                         | Primary provider identity: `claude` or `ollama`.                                                                                                               |
+| `DETENT_PRIMARY_MODEL`     | `deepseek-v4.1-flash:1214-cloud` | Primary model argument.                                                                                                                                        |
+| `DETENT_FALLBACK_PROVIDER` | `claude`                         | Fallback provider identity: `claude` or `ollama`.                                                                                                              |
+| `DETENT_FALLBACK_MODEL`    | `sonnet`                         | Fallback model argument.                                                                                                                                       |
+| `DETENT_FALLBACK_ENABLED`  | `true`                           | Disables eligible-failure fallback when `false`; still requires a passing fallback preflight record.                                                           |
+| `DETENT_CLAUDE_BIN`        | `claude`                         | Native Claude Code executable. Bare names resolve via `PATH`; paths containing a separator must be absolute and outside the target/state trees.                |
+| `DETENT_OLLAMA_BIN`        | `ollama`                         | `ollama` executable for Ollama-hosted Claude. Bare names resolve via `PATH`; paths containing a separator must be absolute and outside the target/state trees. |
+| `DETENT_TASK_TIMEOUT`      | `15m`                            | Go duration for a provider task; invalid/non-positive values fall back to default.                                                                             |
+| `DETENT_MAX_TURNS`         | `50`                             | Positive integer max turns; invalid values fall back to default.                                                                                               |
+| `DETENT_CONFIG_DIR`        | auto-discovered                  | Optional absolute trusted directory containing `.env`; must not resolve inside the target repository or `var/` workspace state.                                |
+| `DETENT_JAVA_HOME`         | auto-detected Java 21            | Used by sandboxed verification when present.                                                                                                                   |
+| `DETENT_HOME`              | auto-discovered                  | Detent checkout containing `.agents/skills`; also the default trusted `.env` directory.                                                                        |
+| `OLLAMA_API_KEY`           | unset                            | Forwarded only to the isolated Ollama identity environment when present; never sent to the native Claude identity.                                             |
+
+- **Provider identity vs role:** `claude` and `ollama` may be selected for either primary or fallback. Authentication, binary resolution, and environment isolation follow the provider identity, not the role. Effective role bindings and the configured fallback flag are persisted in workflow state and reused on `resume` so an approved workflow keeps its selected provider/model/fallback policy; a scheduled fallback attempt refuses dispatch if fallback is disabled or no current passing fallback preflight exists.
+- **Native Claude identity:** `claude --model <model>` uses the existing Claude Code subscription login. No Anthropic API key is required or read; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are never forwarded.
+- **Ollama identity:** `ollama launch claude --model <model> --yes -- <same Claude Code flags>` runs with an isolated temporary `HOME`, `CLAUDE_CONFIG_DIR`, and `TMPDIR`; global `~/.ollama` and Claude settings are not modified. `OLLAMA_API_KEY` is forwarded only for this identity when present in the process environment.
 - **Mock:** deterministic script provider selected with `--provider mock --mock-script <file>` for automated tests and dry runs, labeled `MOCK`; controlled faults are labeled `CONTROLLED_FAULT`.
+- **`.env` handling:** `make install-config` creates `.env` from the tracked `.env.example` when missing, preserves existing content, sets `0600`, and never touches global shell configuration. `.env` is gitignored; `.env.example` is tracked and contains no credentials. Detent parses `.env` as data (`KEY=value`, comments, optional `export` and quotes); it never sources or executes it, ignores unknown keys, and never copies them into provider environments. The file is loaded only from the trusted Detent configuration directory (`DETENT_CONFIG_DIR`, else `DETENT_HOME`, else an executable ancestor containing `.agents/skills`). `DETENT_CONFIG_DIR`/`DETENT_HOME` and explicit config directories must be absolute; explicit config directories equal to, inside, or symlinked into the target repository or `var/` workspace state are rejected, and `.env` symlinks or non-regular files are refused. An auto-discovered Detent home may equal the checkout root when Detent is run on itself; the target repository or workspace never supplies `.env`.
+- **Legacy compatibility:** legacy `ORCHESTRATOR_*` variables are read at precedence level 4. When any legacy setting (role model, provider, binary, timeout, max-turns, or fallback-enabled) is the effective source and no higher-precedence value overrides a field, unspecified role defaults use the original legacy pairing: primary `claude`/`sonnet`, fallback `ollama`/`deepseek-v4.1-flash:1214-cloud`. Explicit CLI, process `DETENT_*`, or `.env` values still win per field. Legacy bin, timeout, max-turn, and fallback-enabled names map directly.
+- **Watcher / LaunchAgent:** Detent has no built-in watcher, daemon, or macOS LaunchAgent. Any external watcher or optional LaunchAgent wrapper must set `DETENT_HOME` (or `DETENT_CONFIG_DIR`) to the same trusted Detent directory and invoke `detent`, so it resolves the same provider configuration; it must not duplicate or inject secrets.
 
-Primary invocation per task (prompt on stdin):
+Per-task invocation (prompt on stdin):
 
 ```text
-claude --model <primary> -p --output-format json --json-schema <schema> \
+# Native Claude identity
+claude --model <model> -p --output-format json --json-schema <schema> \
+  --setting-sources project --strict-mcp-config \
+  --tools Read,Grep,Glob --permission-mode dontAsk \
+  --no-session-persistence --max-turns <n>
+
+# Ollama identity (model is supplied to ollama; Claude flags follow --)
+ollama launch claude --model <model> --yes -- \
+  -p --output-format json --json-schema <schema> \
   --setting-sources project --strict-mcp-config \
   --tools Read,Grep,Glob --permission-mode dontAsk \
   --no-session-persistence --max-turns <n>
 ```
 
-Mutating tasks use `--tools Read,Grep,Glob,Edit,Write` and `--permission-mode acceptEdits`. There is no shell tool and no MCP server. The fallback profile runs `ollama launch claude --model <fallback> --yes --` with the same Claude Code flags in a temporary environment. Provider subprocess environments are allowlisted; outputs, errors, and prompts are redacted for secret values and token-shaped strings before storage or audit.
+Mutating tasks use `--tools Read,Grep,Glob,Edit,Write` and `--permission-mode acceptEdits`. There is no shell tool and no MCP server. Provider subprocess environments are allowlisted; outputs, errors, and prompts are redacted for secret values and token-shaped strings before storage or audit. Every attempt records its profile, provider identity, and model in events and state; metrics aggregate attempts by origin, provider, and model.
 
-`detent preflight` is mandatory before any real-provider workflow and fails closed with no override. It validates authentication and a schema-valid reply, reported tools/MCP/plugins/hooks, denied read and write canaries outside the workspace, clean cancellation, and the macOS sandbox probes. Records are saved to `var/preflight.json`, keyed by profile, Claude Code version, model, argument templates, and sandbox profile digest. A failed fallback record disables fallback. Real-provider smoke tests are opt-in and read-only:
+`detent preflight` is mandatory before any real-provider workflow and fails closed with no override. It validates authentication and a schema-valid reply, reported tools/MCP/plugins/hooks, denied read and write canaries outside the workspace, clean cancellation, and the macOS sandbox probes. Records are saved to `var/preflight.json`, keyed by profile, provider identity, CLI version, model, argument templates, and sandbox profile digest. A missing or stale primary record refuses real runs; fallback is disabled when `DETENT_FALLBACK_ENABLED=false`, its provider CLI is unavailable, or no passing fallback record exists. Real-provider smoke tests are opt-in and read-only:
 
 ```sh
 make smoke
@@ -193,8 +217,11 @@ make smoke
 ## CLI commands
 
 ```text
-detent preflight
+detent preflight [--primary-provider claude|ollama] [--primary-model <model>] \
+  [--fallback-provider claude|ollama] [--fallback-model <model>] [--fallback-enabled <true|false>]
 detent run --request <text|@file> [--provider claude|mock] [--mock-script <file>] \
+  [--primary-provider claude|ollama] [--primary-model <model>] \
+  [--fallback-provider claude|ollama] [--fallback-model <model>] [--fallback-enabled <true|false>] \
   [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
 detent resume <workflow-id>
 detent approve <workflow-id> --kind <design|plan|task|release> \
@@ -207,6 +234,8 @@ detent metrics
 ```
 
 Exit codes: `0` for success, awaiting-human, or safe stop; `1` for an operational failure; `2` for usage or unknown-command/flag errors.
+
+- `--provider` selects the execution adapter: `claude` (the real Claude Code `-p` harness; primary/fallback identities come from provider configuration) or `mock`. The deterministic mock provider is selected with `--provider mock --mock-script <file>`.
 
 - `run` initializes a workflow under `var/workflows/<id>/`, creates an isolated workspace copy under `var/workspaces/<id>/` (Git directory at `var/workspaces/<id>.git/`), warms and baselines the configured verification commands, then runs the seed stages and validated task graph.
 - `resume` continues a stopped, failed-with-budget, or human-pending workflow, consuming recorded approvals noninteractively until the next checkpoint.
@@ -261,7 +290,7 @@ Every decision binds to workflow ID, plan revision, checkpoint kind, subject has
 
 - **Attempts:** per task per plan revision, 1–3 (default 2); retries receive corrective feedback and emit `retry` plus recovery events. Verification, invalid-output, and other deterministic failures retry the primary provider only; rejected approvals and `result_failed` never trigger fallback. Provider policy/permission denials fail immediately.
 - **Infrastructure failures:** runner errors and configured `infrastructure_patterns` roll back, emit `task_failed` outcome `infrastructure`, and fail the workflow without retry or fallback. A baseline verification failure fails closed before any provider dispatch.
-- **Fallback:** only `timeout` and `unavailable` are eligible; after primary attempts are exhausted and when fallback is enabled by a passing fallback preflight record (or the mock test flag), one fallback attempt runs. A fallback failure is terminal.
+- **Fallback:** only `timeout` and `unavailable` are eligible; after primary attempts are exhausted and when fallback is enabled (`DETENT_FALLBACK_ENABLED=true`), a passing fallback preflight record exists (or the mock test flag is enabled), one fallback attempt runs on the configured fallback provider/model. A fallback failure is terminal.
 - **Rollback and checkpoints:** successful non-high-impact mutating tasks commit a workspace checkpoint. Any mutating failure, policy violation, verification failure, rejection, stale approval, or graceful stop restores the workspace to its last checkpoint (`git reset --hard` plus clean of untracked non-ignored files). Read-only tasks must leave the workspace clean.
 - **Replanning:** review `CHANGES_REQUIRED` or a changed upstream artifact digest after a rerun triggers replanning with a fresh plan approval. At most two plan revisions (initial plus one replan); exceeding the limit fails the workflow.
 - **Safe stop/resume:** `SIGINT`/`SIGTERM` cancels provider and verification process groups, restores in-flight mutating checkpoints and attempt budgets, persists `stopped`, and is resumable. Failed workflows can resume only when they have no pending checkpoint and every failed task has remaining attempt budget and is recoverable.
@@ -307,7 +336,7 @@ It verifies workflow initialization, skill discovery, dependency validation, par
 
 ## Metrics and reporting
 
-`detent metrics` computes metrics solely from all `var/workflows/*/events.jsonl` files and prints JSON: workflow counts and success rate, task outcomes, retry/fallback/rollback frequencies, recovery MTTR/counts, end-to-end latency, task attempts by origin, controlled-fault and infrastructure-failure counts, and per-workflow details. Origin values separate `REAL_PROVIDER`, `MOCK`, and `CONTROLLED_FAULT`.
+`detent metrics` computes metrics solely from all `var/workflows/*/events.jsonl` files and prints JSON: workflow counts and success rate, task outcomes, retry/fallback/rollback frequencies, recovery MTTR/counts, end-to-end latency, task attempts by origin/provider/model, controlled-fault and infrastructure-failure counts, and per-workflow details. Origin values separate `REAL_PROVIDER`, `MOCK`, and `CONTROLLED_FAULT`.
 
 Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-256 digests and sizes; reads reject path escapes and digest mismatches. Provider stdout/stderr is stored after redaction. State and event history provide local audit and traceability, not WORM storage, RBAC, or distributed immutability. Reporting UI/export is not implemented; see deferred metrics enhancements in [docs/PLAN.md](docs/PLAN.md).
 
@@ -333,6 +362,10 @@ Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-
 - `apply` never commits or stages target changes and refuses if the source repository changed since workflow start.
 - The verification sandbox is not complete OS isolation; see the security boundaries above.
 
+## Git workflow and governance
+
+All repository changes must follow [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md): `main` is protected, never implement or commit directly on `main`, create a dedicated issue branch and isolated worktree, preserve existing user work and active worktrees, open a pull request for every change, and do not bypass verification, approval, or review gates. Detent does not merge or push on your behalf without explicit authorization.
+
 ## Development and verification
 
 ```sh
@@ -347,6 +380,7 @@ make coverage        # coverage report under build/coverage.out
 make verify          # skills/scripts, format check, vet, tests, race, coverage, build
 make install-hooks   # repository-local Git hooks
 make install-skills  # idempotent Claude skill symlinks
+make install-config  # create local .env from .env.example when missing (0600)
 make verify-skills   # validate skills + symlinks
 make preflight       # build + fail-closed real-provider preflight
 make smoke           # opt-in read-only real-provider smoke tests (quota)
@@ -364,5 +398,6 @@ git diff --check
 - [docs/PRD.md](docs/PRD.md) — requirements and architecture.
 - [docs/PLAN.md](docs/PLAN.md) — implementation plan and deferred roadmap.
 - [docs/DECISIONS.md](docs/DECISIONS.md) — architectural decisions and trade-offs.
+- [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) — mandatory Git branching, worktree isolation, review, and pull request governance.
 - [.agents/skills/CONTRACT.md](.agents/skills/CONTRACT.md) — shared lifecycle skill contract.
 - [examples/target-repo](examples/target-repo/) — minimal external target example.

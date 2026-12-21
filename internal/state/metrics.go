@@ -33,6 +33,8 @@ type Metrics struct {
 	EndToEndLatencySeconds   *float64          `json:"end_to_end_latency_seconds"`
 	TaskAttempts             int               `json:"task_attempts"`
 	AttemptsByOrigin         map[string]int    `json:"attempts_by_origin"`
+	AttemptsByProvider       map[string]int    `json:"attempts_by_provider"`
+	AttemptsByModel          map[string]int    `json:"attempts_by_model"`
 	WorkflowsByOrigin        map[string]int    `json:"workflows_by_origin"`
 	ControlledFaultWorkflows int               `json:"controlled_fault_workflows"`
 	InfrastructureFailures   int               `json:"infrastructure_failures"`
@@ -52,6 +54,8 @@ type WorkflowSummary struct {
 	Rollbacks int            `json:"rollback_events"`
 	Attempts  int            `json:"task_attempts"`
 	Origins   map[string]int `json:"attempts_by_origin,omitempty"`
+	Providers map[string]int `json:"attempts_by_provider,omitempty"`
+	Models    map[string]int `json:"attempts_by_model,omitempty"`
 }
 
 type recoveryRecord struct {
@@ -73,6 +77,8 @@ type workflowAccum struct {
 	tasksFail    int
 	attempts     int
 	origins      map[string]int
+	providers    map[string]int
+	models       map[string]int
 	hasFault     bool
 	infra        bool
 	recoveries   map[string]*recoveryRecord
@@ -135,6 +141,8 @@ func ComputeMetrics(events []Event) Metrics {
 		a := &workflowAccum{
 			id:           id,
 			origins:      map[string]int{},
+			providers:    map[string]int{},
+			models:       map[string]int{},
 			recoveries:   map[string]*recoveryRecord{},
 			taskOutcome:  map[string]string{},
 			attemptsSeen: map[string]bool{},
@@ -180,6 +188,14 @@ func ComputeMetrics(events []Event) Metrics {
 				a.origins[e.Origin]++
 				if e.Origin == OriginControlledFault {
 					a.hasFault = true
+				}
+			}
+			if e.Detail != nil {
+				if p, ok := e.Detail["provider"].(string); ok && p != "" {
+					a.providers[p]++
+				}
+				if m, ok := e.Detail["model"].(string); ok && m != "" {
+					a.models[m]++
 				}
 			}
 		case EventTaskCompleted:
@@ -230,9 +246,11 @@ func ComputeMetrics(events []Event) Metrics {
 	}
 
 	m := Metrics{
-		Workflows:         len(order),
-		AttemptsByOrigin:  map[string]int{},
-		WorkflowsByOrigin: map[string]int{},
+		Workflows:          len(order),
+		AttemptsByOrigin:   map[string]int{},
+		AttemptsByProvider: map[string]int{},
+		AttemptsByModel:    map[string]int{},
+		WorkflowsByOrigin:  map[string]int{},
 	}
 	var mttrSum float64
 	var e2eSum float64
@@ -249,6 +267,8 @@ func ComputeMetrics(events []Event) Metrics {
 			Rollbacks: a.rollbacks,
 			Attempts:  a.attempts,
 			Origins:   a.origins,
+			Providers: a.providers,
+			Models:    a.models,
 		}
 		if !a.start.IsZero() {
 			ws.StartedAt = a.start.UTC().Format(time.RFC3339Nano)
@@ -291,6 +311,12 @@ func ComputeMetrics(events []Event) Metrics {
 		m.TaskAttempts += a.attempts
 		for origin, n := range a.origins {
 			m.AttemptsByOrigin[origin] += n
+		}
+		for providerName, n := range a.providers {
+			m.AttemptsByProvider[providerName] += n
+		}
+		for modelName, n := range a.models {
+			m.AttemptsByModel[modelName] += n
 		}
 		if a.origin != "" {
 			m.WorkflowsByOrigin[a.origin]++

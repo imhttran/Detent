@@ -29,6 +29,7 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DETENT_HOME", detentRoot)
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
 	source := filepath.Join(detentRoot, "examples", "target-repo")
 	target := t.TempDir()
 	if err := copyTree(source, target); err != nil {
@@ -197,6 +198,9 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 	m := state.ComputeMetrics(metricsEvents)
 	if m.Workflows != 1 || m.CompletedWorkflows != 1 || m.RetryEvents != 1 || m.RollbackEvents < 1 {
 		t.Fatalf("unexpected metrics: %+v", m)
+	}
+	if m.AttemptsByProvider["mock"] == 0 || m.AttemptsByModel["mock"] == 0 {
+		t.Fatalf("missing mock provider attribution in metrics: %+v", m)
 	}
 }
 

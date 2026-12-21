@@ -12,23 +12,46 @@ import (
 // contain an operator-controlled .env file. It never returns the target
 // repository or the current working directory.
 func ResolveConfigDir() string {
-	for _, key := range []string{"DETENT_CONFIG_DIR", "DETENT_HOME"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-			if abs, err := filepath.Abs(v); err == nil {
-				return abs
+	dir, _, err := resolveConfigDirStrict()
+	if err != nil {
+		return ""
+	}
+	return dir
+}
+
+type configDirSource int
+
+const (
+	configDirExplicit configDirSource = iota
+	configDirEnvConfig
+	configDirEnvHome
+	configDirExecutable
+)
+
+func resolveConfigDirStrict() (string, configDirSource, error) {
+	for _, entry := range []struct {
+		key    string
+		source configDirSource
+	}{
+		{"DETENT_CONFIG_DIR", configDirEnvConfig},
+		{"DETENT_HOME", configDirEnvHome},
+	} {
+		if v := strings.TrimSpace(os.Getenv(entry.key)); v != "" {
+			if !filepath.IsAbs(v) {
+				return "", entry.source, fmt.Errorf("config: %s must be an absolute path to the trusted Detent configuration directory", entry.key)
 			}
-			return v
+			return filepath.Clean(v), entry.source, nil
 		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return ""
+		return "", configDirExecutable, nil
 	}
 	dir := filepath.Dir(exe)
 	for i := 0; i < 4; i++ {
 		marker := filepath.Join(dir, ".agents", "skills", "CONTRACT.md")
 		if info, err := os.Stat(marker); err == nil && info.Mode().IsRegular() {
-			return dir
+			return dir, configDirExecutable, nil
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -36,22 +59,83 @@ func ResolveConfigDir() string {
 		}
 		dir = parent
 	}
-	return ""
+	return "", configDirExecutable, nil
+}
+
+func canonicalPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return filepath.Clean(p)
+}
+
+func pathWithin(child, parent string) bool {
+	if child == "" || parent == "" {
+		return false
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// validateTrustedConfigDir rejects configuration directories that resolve
+// inside the target repository or workspace/state tree. Exact equality with
+// the target repository is allowed only for an auto-discovered Detent home
+// (self-checkout preflight), never for an explicit configuration directory.
+func validateTrustedConfigDir(configDir, root, varRoot string, allowTargetRoot bool) error {
+	if configDir == "" {
+		return nil
+	}
+	canonical := canonicalPath(configDir)
+	if varRoot != "" {
+		if state := canonicalPath(varRoot); pathWithin(canonical, state) {
+			return fmt.Errorf("config: trusted .env directory %s must not resolve inside the workspace state directory", configDir)
+		}
+	}
+	if root != "" {
+		if target := canonicalPath(root); pathWithin(canonical, target) {
+			if allowTargetRoot && canonical == target {
+				return nil
+			}
+			return fmt.Errorf("config: trusted .env directory %s must not resolve inside the target repository", configDir)
+		}
+	}
+	return nil
 }
 
 // LoadDotEnv parses a .env file as configuration data. It never executes the
 // file, expands variables, or modifies the process environment. A missing file
-// returns an empty map and no error.
+// returns an empty map and no error. Symlinks and non-regular files are
+// rejected so the trusted configuration directory cannot redirect the read
+// into the target repository or workspace.
 func LoadDotEnv(path string) (map[string]string, error) {
 	values := map[string]string{}
 	if path == "" {
 		return values, nil
 	}
-	data, err := os.ReadFile(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return values, nil
 		}
+		return nil, fmt.Errorf("config: stat %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("config: %s is a symlink; refusing to follow a .env symlink", path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("config: %s is not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return nil, fmt.Errorf("config: read %s: %w", path, err)
 	}
 	return ParseDotEnv(data, path)

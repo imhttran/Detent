@@ -125,12 +125,24 @@ func validateModel(role, model string) error {
 	return nil
 }
 
-func validateBinary(name, bin string) error {
+func validateBinary(name, bin, root, varRoot string) error {
 	if strings.TrimSpace(bin) == "" {
 		return fmt.Errorf("%s binary must not be empty", name)
 	}
 	if strings.ContainsRune(bin, 0) {
 		return fmt.Errorf("%s binary contains a NUL byte", name)
+	}
+	if strings.ContainsRune(bin, filepath.Separator) || strings.Contains(bin, "/") {
+		if !filepath.IsAbs(bin) {
+			return fmt.Errorf("%s binary %q must be an absolute path when it contains a path separator", name, bin)
+		}
+		resolved := canonicalPath(bin)
+		if root != "" && pathWithin(resolved, canonicalPath(root)) {
+			return fmt.Errorf("%s binary %q must not resolve inside the target repository", name, bin)
+		}
+		if varRoot != "" && pathWithin(resolved, canonicalPath(varRoot)) {
+			return fmt.Errorf("%s binary %q must not resolve inside the workspace state directory", name, bin)
+		}
 	}
 	return nil
 }
@@ -150,10 +162,10 @@ func (c Config) Validate() error {
 	if err := validateModel("fallback", c.FallbackModel); err != nil {
 		return err
 	}
-	if err := validateBinary("claude", c.ClaudeBin); err != nil {
+	if err := validateBinary("claude", c.ClaudeBin, c.Root, c.VarRoot); err != nil {
 		return err
 	}
-	if err := validateBinary("ollama", c.OllamaBin); err != nil {
+	if err := validateBinary("ollama", c.OllamaBin, c.Root, c.VarRoot); err != nil {
 		return err
 	}
 	return nil
@@ -235,11 +247,24 @@ func resolveSetting(canonical, override string, dotenv map[string]string, def st
 // the trusted Detent configuration directory.
 func LoadConfig(opts LoadOptions) (Config, error) {
 	configDir := strings.TrimSpace(opts.ConfigDir)
-	if configDir == "" {
-		configDir = ResolveConfigDir()
+	dirSource := configDirExplicit
+	if configDir != "" {
+		if !filepath.IsAbs(configDir) {
+			return Config{}, fmt.Errorf("config: trusted configuration directory %q must be absolute", configDir)
+		}
+	} else {
+		var err error
+		configDir, dirSource, err = resolveConfigDirStrict()
+		if err != nil {
+			return Config{}, err
+		}
 	}
 	dotenv := map[string]string{}
 	if configDir != "" {
+		allowTargetRoot := dirSource == configDirEnvHome || dirSource == configDirExecutable
+		if err := validateTrustedConfigDir(configDir, opts.Root, opts.VarRoot, allowTargetRoot); err != nil {
+			return Config{}, err
+		}
 		var err error
 		dotenv, err = LoadDotEnv(filepath.Join(configDir, ".env"))
 		if err != nil {
@@ -247,41 +272,75 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		}
 	}
 
-	primaryModelSetting := resolveSetting("DETENT_PRIMARY_MODEL", opts.Overrides.PrimaryModel, dotenv, DefaultPrimaryModel)
-	fallbackModelSetting := resolveSetting("DETENT_FALLBACK_MODEL", opts.Overrides.FallbackModel, dotenv, DefaultFallbackModel)
-
-	// Legacy role models preserve the original role provider identity when no
-	// explicit provider is configured at a higher precedence level.
-	primaryProviderDefault := DefaultPrimaryProvider
-	if primaryModelSetting.source == sourceLegacy {
-		primaryProviderDefault = ProviderClaude
-	}
-	fallbackProviderDefault := DefaultFallbackProvider
-	if fallbackModelSetting.source == sourceLegacy {
-		fallbackProviderDefault = ProviderOllama
-	}
-	primaryProviderSetting := resolveSetting("DETENT_PRIMARY_PROVIDER", opts.Overrides.PrimaryProvider, dotenv, primaryProviderDefault)
-	fallbackProviderSetting := resolveSetting("DETENT_FALLBACK_PROVIDER", opts.Overrides.FallbackProvider, dotenv, fallbackProviderDefault)
-
+	primaryProviderSetting := resolveSetting("DETENT_PRIMARY_PROVIDER", opts.Overrides.PrimaryProvider, dotenv, "")
+	primaryModelSetting := resolveSetting("DETENT_PRIMARY_MODEL", opts.Overrides.PrimaryModel, dotenv, "")
+	fallbackProviderSetting := resolveSetting("DETENT_FALLBACK_PROVIDER", opts.Overrides.FallbackProvider, dotenv, "")
+	fallbackModelSetting := resolveSetting("DETENT_FALLBACK_MODEL", opts.Overrides.FallbackModel, dotenv, "")
+	claudeBinSetting := resolveSetting("DETENT_CLAUDE_BIN", opts.Overrides.ClaudeBin, dotenv, "")
+	ollamaBinSetting := resolveSetting("DETENT_OLLAMA_BIN", opts.Overrides.OllamaBin, dotenv, "")
+	timeoutSetting := resolveSetting("DETENT_TASK_TIMEOUT", durationOverride(opts.Overrides.Timeout), dotenv, "")
+	maxTurnsSetting := resolveSetting("DETENT_MAX_TURNS", intOverride(opts.Overrides.MaxTurns), dotenv, "")
 	fallbackEnabledOverride := ""
 	if opts.Overrides.FallbackEnabled != nil {
 		fallbackEnabledOverride = strconv.FormatBool(*opts.Overrides.FallbackEnabled)
 	}
 	fallbackEnabledSetting := resolveSetting("DETENT_FALLBACK_ENABLED", fallbackEnabledOverride, dotenv, "true")
+
+	// An effective legacy ORCHESTRATOR_* setting selects the original role
+	// defaults for both roles unless a higher-precedence value overrides them.
+	legacyActive := false
+	for _, setting := range []resolvedSetting{
+		primaryProviderSetting, primaryModelSetting,
+		fallbackProviderSetting, fallbackModelSetting,
+		claudeBinSetting, ollamaBinSetting,
+		timeoutSetting, maxTurnsSetting, fallbackEnabledSetting,
+	} {
+		if setting.source == sourceLegacy {
+			legacyActive = true
+			break
+		}
+	}
+	primaryProviderDefault := DefaultPrimaryProvider
+	primaryModelDefault := DefaultPrimaryModel
+	fallbackProviderDefault := DefaultFallbackProvider
+	fallbackModelDefault := DefaultFallbackModel
+	if legacyActive {
+		primaryProviderDefault = ProviderClaude
+		primaryModelDefault = "sonnet"
+		fallbackProviderDefault = ProviderOllama
+		fallbackModelDefault = DefaultPrimaryModel
+	}
+	if primaryProviderSetting.source == sourceDefault {
+		primaryProviderSetting.value = primaryProviderDefault
+	}
+	if primaryModelSetting.source == sourceDefault {
+		primaryModelSetting.value = primaryModelDefault
+	}
+	if fallbackProviderSetting.source == sourceDefault {
+		fallbackProviderSetting.value = fallbackProviderDefault
+	}
+	if fallbackModelSetting.source == sourceDefault {
+		fallbackModelSetting.value = fallbackModelDefault
+	}
+	if claudeBinSetting.source == sourceDefault {
+		claudeBinSetting.value = DefaultClaudeBin
+	}
+	if ollamaBinSetting.source == sourceDefault {
+		ollamaBinSetting.value = DefaultOllamaBin
+	}
+
 	fallbackEnabled, err := strconv.ParseBool(fallbackEnabledSetting.value)
 	if err != nil {
 		return Config{}, fmt.Errorf("config: DETENT_FALLBACK_ENABLED (%s): invalid boolean %q", fallbackEnabledSetting.describe(), fallbackEnabledSetting.value)
 	}
 
 	timeout := DefaultTaskTimeout
-	timeoutSetting := resolveSetting("DETENT_TASK_TIMEOUT", durationOverride(opts.Overrides.Timeout), dotenv, "")
 	if timeoutSetting.value != "" {
 		if d, err := time.ParseDuration(timeoutSetting.value); err == nil && d > 0 {
 			timeout = d
 		}
 	}
 	maxTurns := DefaultMaxTurns
-	maxTurnsSetting := resolveSetting("DETENT_MAX_TURNS", intOverride(opts.Overrides.MaxTurns), dotenv, "")
 	if maxTurnsSetting.value != "" {
 		if n, err := strconv.Atoi(maxTurnsSetting.value); err == nil && n > 0 {
 			maxTurns = n
@@ -296,8 +355,8 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		FallbackProvider: fallbackProviderSetting.value,
 		FallbackModel:    fallbackModelSetting.value,
 		FallbackEnabled:  fallbackEnabled,
-		ClaudeBin:        resolveSetting("DETENT_CLAUDE_BIN", opts.Overrides.ClaudeBin, dotenv, DefaultClaudeBin).value,
-		OllamaBin:        resolveSetting("DETENT_OLLAMA_BIN", opts.Overrides.OllamaBin, dotenv, DefaultOllamaBin).value,
+		ClaudeBin:        claudeBinSetting.value,
+		OllamaBin:        ollamaBinSetting.value,
 		Timeout:          timeout,
 		MaxTurns:         maxTurns,
 	}
@@ -318,7 +377,7 @@ func intOverride(n *int) string {
 	if n == nil {
 		return ""
 	}
-	return strconv.Itoa(n)
+	return strconv.Itoa(*n)
 }
 
 func resolveBin(bin string) (string, error) {
@@ -328,6 +387,11 @@ func resolveBin(bin string) (string, error) {
 	p, err := exec.LookPath(bin)
 	if err != nil {
 		return "", err
+	}
+	if !filepath.IsAbs(p) {
+		if abs, aerr := filepath.Abs(p); aerr == nil {
+			p = abs
+		}
 	}
 	return p, nil
 }

@@ -27,14 +27,17 @@ func makeFakeCLI(t *testing.T, body string) string {
 func testConfig(t *testing.T, bin string) Config {
 	t.Helper()
 	return Config{
-		Root:          t.TempDir(),
-		VarRoot:       t.TempDir(),
-		PrimaryModel:  "sonnet",
-		FallbackModel: "deepseek-v4.1-flash:1214-cloud",
-		ClaudeBin:     bin,
-		OllamaBin:     "ollama",
-		Timeout:       5 * time.Second,
-		MaxTurns:      10,
+		Root:             t.TempDir(),
+		VarRoot:          t.TempDir(),
+		PrimaryProvider:  ProviderClaude,
+		PrimaryModel:     "sonnet",
+		FallbackProvider: ProviderOllama,
+		FallbackModel:    "deepseek-v4.1-flash:1214-cloud",
+		FallbackEnabled:  true,
+		ClaudeBin:        bin,
+		OllamaBin:        "ollama",
+		Timeout:          5 * time.Second,
+		MaxTurns:         10,
 	}
 }
 
@@ -314,13 +317,15 @@ func TestRedaction(t *testing.T) {
 
 func TestPreflightFailClosed(t *testing.T) {
 	bin := makeFakeCLI(t, `echo '2.1.999 (Claude Code)'`)
+	ollama := makeFakeCLI(t, `echo 'ollama version 0.9.0'`)
 	cfg := testConfig(t, bin)
+	cfg.OllamaBin = ollama
 	runner := workspace.ExecRunner{}
 	ctx := context.Background()
 	if _, err := RequirePreflight(ctx, runner, cfg); err == nil {
 		t.Fatalf("expected missing preflight rejection")
 	}
-	version, err := ClaudeVersion(ctx, runner, cfg)
+	version, err := ProviderVersion(ctx, runner, cfg, ProfilePrimary)
 	if err != nil {
 		t.Fatalf("version: %v", err)
 	}
@@ -336,7 +341,11 @@ func TestPreflightFailClosed(t *testing.T) {
 	if fallback {
 		t.Fatalf("fallback should be disabled without its record")
 	}
-	fallbackKey := PreflightKey(cfg, ProfileFallback, version, digest)
+	fallbackVersion, err := ProviderVersion(ctx, runner, cfg, ProfileFallback)
+	if err != nil {
+		t.Fatalf("fallback version: %v", err)
+	}
+	fallbackKey := PreflightKey(cfg, ProfileFallback, fallbackVersion, digest)
 	if err := SavePreflight(cfg.VarRoot, Record{Profile: ProfileFallback, Key: fallbackKey, Passed: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +358,15 @@ func TestPreflightFailClosed(t *testing.T) {
 	if _, err := RequirePreflight(ctx, runner, cfg); err == nil {
 		t.Fatalf("expected stale preflight rejection after model change")
 	}
-	// Failed record never satisfies require.
+	// Disabling fallback in configuration disables it even with a passing record.
 	cfg.PrimaryModel = "sonnet"
+	cfg.FallbackEnabled = false
+	fallback, err = RequirePreflight(ctx, runner, cfg)
+	if err != nil || fallback {
+		t.Fatalf("disabled fallback should remain disabled: %v %v", fallback, err)
+	}
+	cfg.FallbackEnabled = true
+	// Failed record never satisfies require.
 	if err := SavePreflight(cfg.VarRoot, Record{Profile: ProfilePrimary, Key: primaryKey, Passed: false}); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +376,13 @@ func TestPreflightFailClosed(t *testing.T) {
 }
 
 func TestArgsTemplateAndStreamParsing(t *testing.T) {
-	cfg := Config{PrimaryModel: "sonnet", FallbackModel: "deepseek", MaxTurns: 12}
+	cfg := Config{
+		PrimaryProvider:  ProviderClaude,
+		PrimaryModel:     "sonnet",
+		FallbackProvider: ProviderOllama,
+		FallbackModel:    "deepseek",
+		MaxTurns:         12,
+	}
 	primary := strings.Join(ArgsTemplate(cfg, ProfilePrimary, false), " ")
 	for _, want := range []string{"--model sonnet", "-p", "--output-format json", "--json-schema " + schemaPlaceholder, "--setting-sources project", "--strict-mcp-config", "--tools Read,Grep,Glob", "--permission-mode dontAsk", "--no-session-persistence", "--max-turns 12"} {
 		if !strings.Contains(primary, want) {

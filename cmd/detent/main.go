@@ -150,14 +150,9 @@ func baseEngineFor() (*workflow.Engine, error) {
 		return nil, err
 	}
 	varRoot := filepath.Join(root, "var")
-	cfg, err := provider.LoadConfig(provider.LoadOptions{Root: root, VarRoot: varRoot})
-	if err != nil {
-		return nil, err
-	}
 	return &workflow.Engine{
 		RepoRoot: root,
 		VarRoot:  varRoot,
-		Config:   cfg,
 		Prompter: workflow.NewTerminalPrompter(),
 	}, nil
 }
@@ -179,7 +174,6 @@ func engineFor(overrides provider.Overrides) (*workflow.Engine, error) {
 	cfg, err := provider.LoadConfig(provider.LoadOptions{
 		Root:      root,
 		VarRoot:   varRoot,
-		ConfigDir: skills,
 		Overrides: overrides,
 	})
 	if err != nil {
@@ -459,7 +453,7 @@ func cmdApply(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: detent apply <workflow-id>")
 		return 2
 	}
-	eng, err := engineFor(provider.Overrides{})
+	eng, err := baseEngineFor()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apply: %v\n", err)
 		return 1

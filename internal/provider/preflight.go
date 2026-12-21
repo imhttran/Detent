@@ -141,39 +141,56 @@ func ClaudeVersion(ctx context.Context, runner workspace.Runner, cfg Config) (st
 	if err != nil {
 		return "", fmt.Errorf("preflight: find %s: %w", cfg.ClaudeBin, err)
 	}
-	return runVersion(ctx, runner, bin, claudeEnv(), "claude")
+	return runVersion(ctx, runner, bin, claudeEnv(), "claude", os.TempDir())
 }
 
-// OllamaVersion runs the Ollama CLI --version with a minimal environment.
+// OllamaVersion runs the Ollama CLI --version in an isolated temporary home.
 func OllamaVersion(ctx context.Context, runner workspace.Runner, cfg Config) (string, error) {
 	cfg = cfg.WithDefaults()
 	bin, err := resolveBin(cfg.OllamaBin)
 	if err != nil {
 		return "", fmt.Errorf("preflight: find %s: %w", cfg.OllamaBin, err)
 	}
-	return runVersion(ctx, runner, bin, claudeEnv(), "ollama")
+	tempHome, err := os.MkdirTemp("", "detent-ollama-version-*")
+	if err != nil {
+		return "", fmt.Errorf("preflight: create isolated Ollama home: %w", err)
+	}
+	defer os.RemoveAll(tempHome)
+	if err := os.Chmod(tempHome, 0o700); err != nil {
+		return "", fmt.Errorf("preflight: chmod isolated Ollama home: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(tempHome, ".claude"), 0o700); err != nil {
+		return "", fmt.Errorf("preflight: create isolated Ollama Claude config: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(tempHome, "tmp"), 0o700); err != nil {
+		return "", fmt.Errorf("preflight: create isolated Ollama temp dir: %w", err)
+	}
+	return runVersion(ctx, runner, bin, ollamaEnv(tempHome), "ollama", tempHome)
 }
 
-func runVersion(ctx context.Context, runner workspace.Runner, bin string, env []string, name string) (string, error) {
+func runVersion(ctx context.Context, runner workspace.Runner, bin string, env []string, name, dir string) (string, error) {
 	if runner == nil {
 		runner = workspace.ExecRunner{}
 	}
 	res, err := runner.Run(ctx, workspace.Command{
 		Name:    bin,
 		Args:    []string{"--version"},
+		Dir:     dir,
 		Env:     env,
 		Timeout: 30 * time.Second,
 	})
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("preflight: %s --version: %s", name, RedactSecrets(err.Error(), secretEnvValues()...))
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("preflight: %s --version exited %d: %s", name, res.ExitCode, strings.TrimSpace(res.Stderr))
+		stderr := RedactSecrets(strings.TrimSpace(res.Stderr), secretEnvValues()...)
+		return "", fmt.Errorf("preflight: %s --version exited %d: %s", name, res.ExitCode, stderr)
 	}
 	v := strings.TrimSpace(res.Stdout)
 	if v == "" {
 		v = strings.TrimSpace(res.Stderr)
 	}
+	v = RedactSecrets(v, secretEnvValues()...)
 	if v == "" {
 		return "", fmt.Errorf("preflight: %s --version returned no version", name)
 	}
@@ -259,6 +276,7 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 		version, verr := ProviderVersion(ctx, runner, cfg, profile)
 		if verr != nil {
 			binding, _ := cfg.Binding(profile)
+			redactedErr := RedactSecrets(verr.Error(), secretEnvValues()...)
 			rec = Record{
 				Key:                PreflightKey(cfg, profile, "", digest),
 				Profile:            profile,
@@ -268,7 +286,7 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 				ArgsRead:           ArgsTemplate(cfg, profile, false),
 				ArgsWrite:          ArgsTemplate(cfg, profile, true),
 				SandboxProfileHash: digest,
-				Checks:             []Check{{Name: "claude_version", Passed: false, Detail: verr.Error()}},
+				Checks:             []Check{{Name: "claude_version", Passed: false, Detail: redactedErr}},
 				CheckedAt:          time.Now().UTC(),
 			}
 			if profile == ProfilePrimary {
@@ -293,6 +311,7 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 
 func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Config, profile, version, digest string) Record {
 	binding, _ := cfg.Binding(profile)
+	version = RedactSecrets(version, secretEnvValues()...)
 	rec := Record{
 		Key:                PreflightKey(cfg, profile, version, digest),
 		Profile:            profile,
@@ -305,7 +324,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		CheckedAt:          time.Now().UTC(),
 	}
 	add := func(name string, passed bool, detail string) {
-		rec.Checks = append(rec.Checks, Check{Name: name, Passed: passed, Detail: detail})
+		rec.Checks = append(rec.Checks, Check{Name: name, Passed: passed, Detail: RedactSecrets(detail, secretEnvValues()...)})
 	}
 	add("claude_version", strings.TrimSpace(version) != "", version)
 

@@ -8,7 +8,7 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 - Layout: `cmd/detent` (CLI), `internal/{config,provider,skill,state,workflow,workspace}`, canonical skills in `.agents/skills/` with relative symlinks in `.claude/skills/`, scripts in `scripts/`, hooks in `.githooks/`, docs in `docs/`, example target in `examples/`.
 - Deterministic Go code owns scheduling, state transitions, approvals, retry budgets, policy, verification, audit events, and metrics. Agents only reason, design, plan, implement, review, and document.
 - Runtime state, workspaces, artifacts, provider outputs, and reports live under gitignored `var/` and `build/` and are never committed. Keep the tree free of build outputs, IDE files, runtime state, and temporary artifacts.
-- Providers: Claude Code primary (`claude --model sonnet`, configurable, existing subscription login, no Anthropic API key), Ollama Claude fallback (`ollama launch claude --model deepseek-v4.1-flash:1214-cloud`, configurable, existing Ollama authentication), and a deterministic mock for tests/dry runs. No Codex CLI is required; global Claude/Ollama configuration is not modified.
+- Providers: Claude Code is the common noninteractive harness. Default primary is Ollama-hosted Claude (`ollama launch claude --model deepseek-v4.1-flash:1214-cloud`, existing Ollama authentication); default fallback is native Claude Code (`claude --model sonnet`, existing subscription login, no Anthropic API key). Provider identity (`claude` or `ollama`) is independent of primary/fallback role, may be selected for either role, and controls binary resolution, authentication, and environment isolation. Provider/model/bin/timeout/turn settings resolve in precedence order: explicit CLI options > process `DETENT_*` env > operator-controlled trusted `.env` > legacy `ORCHESTRATOR_*` env > built-in defaults. `.env` is parsed as data from an absolute trusted Detent configuration directory outside the target repository and `var/` state tree, never executed, and never passed to workers; effective role bindings persist in workflow state and are reused on resume. A deterministic mock covers tests/dry runs. No Codex CLI is required; global Claude/Ollama configuration is not modified.
 - Target repositories are configured by `detent.json` at their root: verification command argv arrays (`format`, `verify`, `verify_all`, optional `warm`, `baseline`, `infrastructure_patterns`), report paths, required `authorized_write_scopes`, optional extra `protected_paths`, and `brownfield_paths`. Detent must remain target-agnostic and must not embed target business logic or hardcoded verification commands.
 
 ## 2. Go conventions
@@ -27,7 +27,7 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 ## 4. Testing and verification
 
-- Use the root Makefile (`make help`). Fresh clone: `make install-hooks`, `make install-skills`, `make verify`.
+- Use the root Makefile (`make help`). Fresh clone: `make install-hooks`, `make install-skills`, `make install-config`, `make verify`.
 - `make verify` runs skill/script validation, formatting checks, `go vet`, automated tests, race detection, coverage, and build verification. Never disable tests, weaken or suppress `go vet`/race detection, skip verification gates, or silently raise retry budgets. Fix root causes or report blockers.
 - Deterministic tests must not require network access, provider credentials, or local machine state. Real-provider smoke tests are opt-in and read-only (`RUN_PROVIDER_SMOKE=1` or `make smoke`) and cover both primary and fallback profiles. The standalone CLI example test uses the deterministic mock provider and real macOS sandbox when available; it skips on non-macOS hosts.
 - Every behavior change needs automated tests. Concurrency tests use channels and `sync` primitives rather than arbitrary sleeps. Report what was actually run and observed; if something could not run, say why.
@@ -40,8 +40,8 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 ## 6. Security and authorization boundaries
 
-- Never commit or log secrets. Provider credentials stay in provider configuration. Provider subprocesses receive an allowlisted environment; outputs are redacted.
-- Keep provider environments isolated: native Claude uses the existing subscription login (no API key); Ollama fallback uses isolated temporary configuration and never modifies global `~/.ollama` or Claude settings.
+- Never commit or log secrets. Provider credentials stay in provider configuration. Provider subprocesses receive an allowlisted environment; outputs are redacted. Provider configuration (including `.env`) is resolved only from the trusted Detent configuration directory, never from the target repository or agent workspace; `.env` is treated as data and never sourced.
+- Keep provider environments isolated: native Claude uses the existing subscription login (no API key, no Ollama credentials); Ollama identity uses isolated temporary configuration and never modifies global `~/.ollama` or Claude settings.
 - Fallback applies only to eligible provider failures after the primary attempt budget is exhausted; never use it to bypass approvals, security policy, verification failures, or retry budgets. Restore a mutating task checkpoint before retry or fallback.
 - High-impact actions (destructive changes, scope expansion, security-sensitive or high-impact architecture changes, release/deployment) need a human approval checkpoint bound to workflow id, plan revision, checkpoint kind, and subject hash. Agents cannot approve their own restricted actions; orchestrated worker agents cannot submit operator decisions; stale or duplicate approvals are rejected.
 - Target writes must stay inside declared write scopes and operator-authorized `authorized_write_scopes`, must not touch protected paths, must pass secret scanning, write-scope/authorized-scope checks, read-only integrity, and source-fingerprint checks. Out-of-scope or protected-path edits are policy violations, not approval candidates.
@@ -61,3 +61,18 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 - Keep the tree free of build outputs, IDE files, runtime state, and temporary artifacts. Implemented orchestration workspaces must isolate agent edits from the main tree until approved `apply`.
 - Update existing documents; do not create task-specific evidence documents, redundant PRDs, plans, architecture, or traceability documents. Keep authoritative docs consolidated as `docs/PRD.md`, `docs/PLAN.md`, and `docs/DECISIONS.md` plus `README.md` and `AGENTS.md`.
 - Never invent command output, test results, versions, model identity, provider execution, or evidence. Label mock and controlled-fault execution as such; distinguish implemented, partial, and planned capabilities.
+
+## 9. Git and Workspace Governance
+
+- Follow [Git Workflow](docs/GIT-WORKFLOW.md) before
+  making repository changes.
+- Never implement or commit directly on `main`.
+- Create a dedicated branch for each issue.
+- Use isolated Git worktrees for automated and
+  concurrent agent execution.
+- Preserve existing user changes and active worktrees.
+- Open a pull request for all changes.
+- Do not bypass required verification or approval gates.
+- Do not merge without explicit authorization.
+
+The referenced Git workflow is mandatory.
