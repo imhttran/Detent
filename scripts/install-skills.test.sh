@@ -77,7 +77,7 @@ new_fixture() {
   printf '# Shared contract\n' > "$fixture/.agents/skills/CONTRACT.md"
   for name in $CANONICAL_SKILLS; do
     mkdir -p "$fixture/.agents/skills/$name"
-    printf '%s\n' '---' "name: $name" 'description: fixture skill' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
+    printf '%s\n' '---' "name: $name" 'description: fixture skill' 'disable-model-invocation: true' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
   done
   printf '@AGENTS.md\n' > "$fixture/CLAUDE.md"
   printf '# AGENTS\n' > "$fixture/AGENTS.md"
@@ -283,6 +283,14 @@ rm -rf "$f/.agents/skills/skill-review"
 expect_failure "missing operator skill fails install" "$f"
 assert_output_contains "missing operator skill error is actionable" "canonical skill directory missing"
 expect_failure "missing operator skill fails verify" "$f" --check
+
+# Operator skills must require manual invocation.
+new_fixture
+f=$fixture
+printf '%s\n' '---' 'name: skill-review' 'description: fixture skill' '---' '' 'Fixture body.' > "$f/.agents/skills/skill-review/SKILL.md"
+expect_failure "operator skill without disable-model-invocation fails install" "$f"
+expect_failure "operator skill without disable-model-invocation fails verify" "$f" --check
+assert_output_contains "operator invocation error is actionable" "disable-model-invocation: true"
 
 # Missing or empty SKILL.md.
 new_fixture

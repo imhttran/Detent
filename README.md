@@ -263,7 +263,7 @@ var/
 ## Skills installation and discovery
 
 - Canonical lifecycle skills live at [.agents/skills/](.agents/skills/) (the eight Detent-managed task skills plus [CONTRACT.md](.agents/skills/CONTRACT.md)). Detent's planner, result validator, JSON schema, and automatic scheduling accept only these eight lifecycle skills.
-- Operator skills are manually invoked utility skills under [.agents/skills/](.agents/skills/); [`skill-review`](.agents/skills/skill-review/SKILL.md) is the current read-only operator skill. Operator skills are never accepted by the task planner or dispatched automatically.
+- Operator skills are manually invoked utility skills under [.agents/skills/](.agents/skills/) and set `disable-model-invocation: true` so agent harnesses do not select them automatically; [`skill-review`](.agents/skills/skill-review/SKILL.md) is the current read-only operator skill. Operator skills are never accepted by the task planner or dispatched automatically.
 - [.claude/skills/](.claude/skills/) contains relative symlinks to the skill directories. Claude Code, Ollama-backed Claude Code, and other agents using `AGENTS.md` consume the same canonical content.
 - [AGENTS.md](AGENTS.md) is the authoritative instruction file; [CLAUDE.md](CLAUDE.md) imports it with `@AGENTS.md`.
 - `make install-skills` creates missing symlinks idempotently without overwriting conflicts; `make verify-skills` validates lifecycle and operator skills, symlinks, and `CLAUDE.md` read-only.

@@ -1,6 +1,7 @@
 ---
 name: skill-review
 description: Review agent skills read-only for correctness, clarity, security, reliability, governance compliance, and execution efficiency.
+disable-model-invocation: true
 ---
 
 # Skill Review Skill
