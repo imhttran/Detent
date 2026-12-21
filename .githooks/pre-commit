@@ -1,0 +1,19 @@
+#!/bin/sh
+# Repository-managed pre-commit hook (enable with `make install-hooks`).
+#
+# These checks are language-independent and read only the staged index
+# (`--cached`); working-tree files are never modified or restaged, so
+# partially staged files are safe.
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+if ! git diff --cached --check; then
+  echo "pre-commit: staged changes contain whitespace errors or conflict markers." >&2
+  exit 1
+fi
+
+if git grep --cached -n -I -E '^(<<<<<<<|>>>>>>>)( |$)' -- .; then
+  echo "pre-commit: unresolved merge conflict markers found in staged files." >&2
+  exit 1
+fi

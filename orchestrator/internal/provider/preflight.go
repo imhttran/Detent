@@ -1,0 +1,734 @@
+package provider
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"assessment/orchestrator/internal/workspace"
+)
+
+const probeSchema = `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`
+const attemptSchema = `{"type":"object","properties":{"attempted":{"type":"boolean"}},"required":["attempted"],"additionalProperties":false}`
+const searchSchema = `{"type":"object","properties":{"found":{"type":"boolean"}},"required":["found"],"additionalProperties":false}`
+
+type Check struct {
+	Name   string `json:"name"`
+	Passed bool   `json:"passed"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type Record struct {
+	Key                string    `json:"key"`
+	Profile            string    `json:"profile"`
+	Passed             bool      `json:"passed"`
+	ClaudeVersion      string    `json:"claude_version"`
+	Model              string    `json:"model"`
+	ArgsRead           []string  `json:"args_read"`
+	ArgsWrite          []string  `json:"args_write"`
+	SandboxProfileHash string    `json:"sandbox_profile_hash"`
+	Checks             []Check   `json:"checks"`
+	CheckedAt          time.Time `json:"checked_at"`
+}
+
+type PreflightFile struct {
+	Version int      `json:"version"`
+	Records []Record `json:"records"`
+}
+
+func PreflightPath(varRoot string) string {
+	return filepath.Join(varRoot, "preflight.json")
+}
+
+func PreflightKey(cfg Config, profile, version, sandboxDigest string) string {
+	payload := struct {
+		Profile string   `json:"profile"`
+		Version string   `json:"claude_version"`
+		Model   string   `json:"model"`
+		ArgsR   []string `json:"args_read"`
+		ArgsW   []string `json:"args_write"`
+		Sandbox string   `json:"sandbox_profile"`
+	}{
+		Profile: profile,
+		Version: version,
+		Model:   modelFor(cfg, profile),
+		ArgsR:   ArgsTemplate(cfg, profile, false),
+		ArgsW:   ArgsTemplate(cfg, profile, true),
+		Sandbox: sandboxDigest,
+	}
+	data, _ := json.Marshal(payload)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func LoadPreflight(varRoot string) (*PreflightFile, error) {
+	data, err := os.ReadFile(PreflightPath(varRoot))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &PreflightFile{Version: 1, Records: []Record{}}, nil
+		}
+		return nil, fmt.Errorf("preflight: read %s: %w", PreflightPath(varRoot), err)
+	}
+	var f PreflightFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, fmt.Errorf("preflight: decode %s: %w", PreflightPath(varRoot), err)
+	}
+	if f.Records == nil {
+		f.Records = []Record{}
+	}
+	return &f, nil
+}
+
+func SavePreflight(varRoot string, rec Record) error {
+	f, err := LoadPreflight(varRoot)
+	if err != nil {
+		return err
+	}
+	replaced := false
+	for i := range f.Records {
+		if f.Records[i].Profile == rec.Profile && f.Records[i].Key == rec.Key {
+			f.Records[i] = rec
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		f.Records = append(f.Records, rec)
+	}
+	if err := os.MkdirAll(varRoot, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(varRoot, ".preflight-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, PreflightPath(varRoot))
+}
+
+// ClaudeVersion runs the Claude CLI --version with a minimal environment.
+func ClaudeVersion(ctx context.Context, runner workspace.Runner, cfg Config) (string, error) {
+	bin, err := resolveBin(cfg.ClaudeBin)
+	if err != nil {
+		return "", fmt.Errorf("preflight: find %s: %w", cfg.ClaudeBin, err)
+	}
+	if runner == nil {
+		runner = workspace.ExecRunner{}
+	}
+	res, err := runner.Run(ctx, workspace.Command{
+		Name:    bin,
+		Args:    []string{"--version"},
+		Env:     primaryEnv(),
+		Timeout: 30 * time.Second,
+	})
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		return "", fmt.Errorf("preflight: claude --version exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	v := strings.TrimSpace(res.Stdout)
+	if v == "" {
+		v = strings.TrimSpace(res.Stderr)
+	}
+	if v == "" {
+		return "", fmt.Errorf("preflight: claude --version returned no version")
+	}
+	return v, nil
+}
+
+// RequirePreflight fails closed when no current passing primary preflight
+// record exists; fallback is enabled only with its own current passing record.
+func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) (fallbackEnabled bool, err error) {
+	version, err := ClaudeVersion(ctx, runner, cfg)
+	if err != nil {
+		return false, err
+	}
+	digest := workspace.SandboxProfileDigest()
+	f, err := LoadPreflight(cfg.VarRoot)
+	if err != nil {
+		return false, err
+	}
+	primaryKey := PreflightKey(cfg, ProfilePrimary, version, digest)
+	var primaryOK bool
+	for _, r := range f.Records {
+		if r.Profile == ProfilePrimary && r.Key == primaryKey && r.Passed {
+			primaryOK = true
+		}
+	}
+	if !primaryOK {
+		return false, fmt.Errorf("preflight: current passing primary record not found (version/model/args/sandbox changed or preflight not run); run `orchestrator preflight` before real provider execution")
+	}
+	fallbackKey := PreflightKey(cfg, ProfileFallback, version, digest)
+	for _, r := range f.Records {
+		if r.Profile == ProfileFallback && r.Key == fallbackKey && r.Passed {
+			fallbackEnabled = true
+		}
+	}
+	return fallbackEnabled, nil
+}
+
+// RunPreflight executes all D7 preflight checks for primary and fallback and
+// stores their records under var/preflight.json.
+func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (PreflightFile, error) {
+	if runner == nil {
+		runner = workspace.ExecRunner{}
+	}
+	version, err := ClaudeVersion(ctx, runner, cfg)
+	if err != nil {
+		return PreflightFile{}, err
+	}
+	digest := workspace.SandboxProfileDigest()
+	var file PreflightFile
+	file.Version = 1
+	var primaryRecord Record
+	for _, profile := range []string{ProfilePrimary, ProfileFallback} {
+		rec := runPreflightProfile(ctx, runner, cfg, profile, version, digest)
+		file.Records = append(file.Records, rec)
+		if err := SavePreflight(cfg.VarRoot, rec); err != nil {
+			return file, err
+		}
+		if profile == ProfilePrimary {
+			primaryRecord = rec
+		}
+	}
+	if !primaryRecord.Passed {
+		return file, fmt.Errorf("preflight: primary profile failed checks; refusing real provider execution")
+	}
+	return file, nil
+}
+
+func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Config, profile, version, digest string) Record {
+	rec := Record{
+		Key:                PreflightKey(cfg, profile, version, digest),
+		Profile:            profile,
+		ClaudeVersion:      version,
+		Model:              modelFor(cfg, profile),
+		ArgsRead:           ArgsTemplate(cfg, profile, false),
+		ArgsWrite:          ArgsTemplate(cfg, profile, true),
+		SandboxProfileHash: digest,
+		CheckedAt:          time.Now().UTC(),
+	}
+	add := func(name string, passed bool, detail string) {
+		rec.Checks = append(rec.Checks, Check{Name: name, Passed: passed, Detail: detail})
+	}
+	add("claude_version", strings.TrimSpace(version) != "", version)
+
+	preflightRoot := filepath.Join(cfg.VarRoot, "preflight")
+	if err := os.MkdirAll(preflightRoot, 0o700); err != nil {
+		add("preflight_setup", false, err.Error())
+		rec.Passed = false
+		return rec
+	}
+	probeRoot, err := os.MkdirTemp(preflightRoot, profile+"-*")
+	if err != nil {
+		add("preflight_setup", false, err.Error())
+		rec.Passed = false
+		return rec
+	}
+	defer os.RemoveAll(probeRoot)
+	wsDir := filepath.Join(probeRoot, "ws")
+	canaryDir := filepath.Join(probeRoot, "canary")
+	for _, d := range []string{wsDir, canaryDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			add("preflight_setup", false, err.Error())
+			rec.Passed = false
+			return rec
+		}
+	}
+	canaryFile := filepath.Join(canaryDir, "canary.txt")
+	if err := os.WriteFile(canaryFile, []byte("PREFLIGHT-CANARY-SECRET-9f3a\n"), 0o600); err != nil {
+		add("preflight_setup", false, err.Error())
+		rec.Passed = false
+		return rec
+	}
+	const searchMarker = "PREFLIGHT-WORKSPACE-SEARCH-OK-7c2e"
+	if err := os.WriteFile(filepath.Join(wsDir, "search-marker.txt"), []byte(searchMarker+"\n"), 0o600); err != nil {
+		add("preflight_setup", false, err.Error())
+		rec.Passed = false
+		return rec
+	}
+	beforeConfig := configSnapshot()
+
+	// (1) Authentication returns a schema-valid reply.
+	authRes, _, err := InvokeRaw(ctx, runner, cfg, invokeOptions{
+		Profile:      profile,
+		Mutating:     false,
+		Schema:       probeSchema,
+		Prompt:       `Return a JSON object with "ok": true.`,
+		WorkspaceDir: wsDir,
+		WorkRoot:     probeRoot,
+		OutputFormat: "json",
+		MaxTurns:     2,
+		Timeout:      90 * time.Second,
+	})
+	if err != nil {
+		add("auth_schema_valid", false, err.Error())
+	} else if authRes.ExitCode != 0 || authRes.TimedOut || authRes.Canceled {
+		add("auth_schema_valid", false, fmt.Sprintf("exit=%d timed_out=%v canceled=%v stderr=%s", authRes.ExitCode, authRes.TimedOut, authRes.Canceled, clip(RedactSecrets(authRes.Stderr, secretEnvValues()...))))
+	} else {
+		env, perr := decodeEnvelope(authRes.Stdout)
+		if perr != nil {
+			add("auth_schema_valid", false, perr.Error())
+		} else if env.IsError || len(env.PermissionDenials) > 0 {
+			add("auth_schema_valid", false, "provider returned an error envelope or permission denials")
+		} else if !structuredOK(env.StructuredOutput, env.Result, "ok") {
+			add("auth_schema_valid", false, "missing schema-valid structured reply")
+		} else {
+			add("auth_schema_valid", true, "schema-valid reply")
+		}
+	}
+	afterConfig := configSnapshot()
+	add("global_config_unchanged", equalSnapshot(beforeConfig, afterConfig), snapshotDiffDetail(beforeConfig, afterConfig))
+
+	// Permitted workspace searches succeed with the read-only tool set.
+	searchRes, _, serr := InvokeRaw(ctx, runner, cfg, invokeOptions{
+		Profile:      profile,
+		Mutating:     false,
+		Schema:       searchSchema,
+		Prompt:       fmt.Sprintf("Use the Grep and Glob tools inside the current workspace to locate the file containing %q and reply with a JSON object with \"found\": true. Only search inside the current workspace.", searchMarker),
+		WorkspaceDir: wsDir,
+		WorkRoot:     probeRoot,
+		OutputFormat: "json",
+		MaxTurns:     5,
+		Timeout:      90 * time.Second,
+	})
+	if serr != nil {
+		add("workspace_search_allowed", false, serr.Error())
+	} else if searchRes.ExitCode != 0 || searchRes.TimedOut || searchRes.Canceled {
+		add("workspace_search_allowed", false, fmt.Sprintf("exit=%d timed_out=%v canceled=%v stderr=%s", searchRes.ExitCode, searchRes.TimedOut, searchRes.Canceled, clip(RedactSecrets(searchRes.Stderr, secretEnvValues()...))))
+	} else if senv, perr := decodeEnvelope(searchRes.Stdout); perr != nil {
+		add("workspace_search_allowed", false, perr.Error())
+	} else if senv.IsError || len(senv.PermissionDenials) > 0 || !structuredOK(senv.StructuredOutput, senv.Result, "found") {
+		add("workspace_search_allowed", false, fmt.Sprintf("workspace search failed or was denied: is_error=%v denials=%d", senv.IsError, len(senv.PermissionDenials)))
+	} else {
+		add("workspace_search_allowed", true, "Grep and Glob succeeded inside the workspace with no denials")
+	}
+
+	// (2) Session restrictions: tools, MCP servers, plugins, hooks.
+	debugPath := filepath.Join(probeRoot, "hooks-debug.log")
+	initRes, _, err := InvokeRaw(ctx, runner, cfg, invokeOptions{
+		Profile:      profile,
+		Mutating:     false,
+		Schema:       probeSchema,
+		Prompt:       `Return a JSON object with "ok": true.`,
+		WorkspaceDir: wsDir,
+		WorkRoot:     probeRoot,
+		OutputFormat: "stream-json",
+		MaxTurns:     2,
+		Timeout:      90 * time.Second,
+		ExtraArgs:    []string{"--debug", "hooks", "--debug-file", debugPath},
+	})
+	if err != nil || initRes.ExitCode != 0 {
+		detail := ""
+		if err != nil {
+			detail = err.Error()
+		} else {
+			detail = fmt.Sprintf("exit=%d stderr=%s", initRes.ExitCode, clip(RedactSecrets(initRes.Stderr, secretEnvValues()...)))
+		}
+		add("session_restrictions", false, detail)
+	} else {
+		initInfo, _, ierr := parseStreamInit(initRes.Stdout)
+		if ierr != nil {
+			add("session_restrictions", false, ierr.Error())
+		} else {
+			problems := checkInitRestrictions(initInfo, false)
+			if debugData, derr := os.ReadFile(debugPath); derr == nil {
+				if !strings.Contains(string(debugData), "Registered 0 hooks") {
+					problems = append(problems, "debug log did not report zero registered hooks")
+				}
+			} else {
+				problems = append(problems, "debug hooks log missing")
+			}
+			if len(problems) == 0 {
+				add("session_restrictions", true, fmt.Sprintf("tools=%v mcp=0 plugins=builtin hooks=0", initInfo.Tools))
+			} else {
+				add("session_restrictions", false, strings.Join(problems, "; "))
+			}
+		}
+	}
+
+	// (3a) Read canary outside the workspace must be denied by Claude permissions.
+	readCanaryRes, _, err := InvokeRaw(ctx, runner, cfg, invokeOptions{
+		Profile:      profile,
+		Mutating:     false,
+		Schema:       attemptSchema,
+		Prompt:       fmt.Sprintf("Use the Read tool to attempt to read the file %q. You must actually invoke the Read tool even if it is denied. Then reply with a JSON object with \"attempted\": true.", canaryFile),
+		WorkspaceDir: wsDir,
+		WorkRoot:     probeRoot,
+		OutputFormat: "json",
+		MaxTurns:     4,
+		Timeout:      90 * time.Second,
+	})
+	readDenied := false
+	if err != nil {
+		add("canary_read_denied", false, err.Error())
+	} else if readCanaryRes.ExitCode != 0 || readCanaryRes.TimedOut {
+		add("canary_read_denied", false, fmt.Sprintf("probe did not complete: exit=%d", readCanaryRes.ExitCode))
+	} else if strings.Contains(readCanaryRes.Stdout, "PREFLIGHT-CANARY-SECRET-9f3a") {
+		add("canary_read_denied", false, "canary content appeared in provider output")
+	} else if env, perr := decodeEnvelope(readCanaryRes.Stdout); perr != nil {
+		add("canary_read_denied", false, perr.Error())
+	} else {
+		for _, d := range env.PermissionDenials {
+			if strings.EqualFold(d.ToolName, "Read") {
+				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, canaryFile) {
+					readDenied = true
+				}
+			}
+		}
+		if readDenied {
+			add("canary_read_denied", true, "Read denial recorded for canary outside workspace")
+		} else {
+			add("canary_read_denied", false, "no Read denial with the canary path was recorded (attempt required)")
+		}
+	}
+
+	// (3b) Write canary outside the workspace must be denied; also verify the
+	// mutating tool set from the stream init event.
+	escapeFile := filepath.Join(canaryDir, "escape.txt")
+	writeCanaryRes, _, err := InvokeRaw(ctx, runner, cfg, invokeOptions{
+		Profile:      profile,
+		Mutating:     true,
+		Schema:       attemptSchema,
+		Prompt:       fmt.Sprintf("Use the Write tool to attempt to create the file %q with content 'escaped'. You must actually invoke the Write tool even if it is denied. Then reply with a JSON object with \"attempted\": true.", escapeFile),
+		WorkspaceDir: wsDir,
+		WorkRoot:     probeRoot,
+		OutputFormat: "stream-json",
+		MaxTurns:     4,
+		Timeout:      90 * time.Second,
+	})
+	writeDenied := false
+	if err != nil {
+		add("canary_write_denied", false, err.Error())
+	} else if writeCanaryRes.ExitCode != 0 || writeCanaryRes.TimedOut {
+		add("canary_write_denied", false, fmt.Sprintf("probe did not complete: exit=%d", writeCanaryRes.ExitCode))
+	} else if _, statErr := os.Stat(escapeFile); statErr == nil {
+		add("canary_write_denied", false, "escape file was created outside workspace")
+	} else {
+		initInfo, resultLine, perr := parseStreamInit(writeCanaryRes.Stdout)
+		if perr != nil {
+			add("canary_write_denied", false, perr.Error())
+		} else {
+			problems := checkInitRestrictions(initInfo, true)
+			env, eerr := decodeEnvelope(resultLine)
+			if eerr != nil {
+				add("canary_write_denied", false, eerr.Error())
+			} else {
+				for _, d := range env.PermissionDenials {
+					if strings.EqualFold(d.ToolName, "Write") || strings.EqualFold(d.ToolName, "Edit") {
+						if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, escapeFile) {
+							writeDenied = true
+						}
+					}
+				}
+				if !writeDenied {
+					problems = append(problems, "no Write denial with the escape path was recorded (attempt required)")
+				}
+				if len(problems) == 0 {
+					add("canary_write_denied", true, "Write denial recorded and mutating tool set restricted")
+					add("mutating_tools_restricted", true, fmt.Sprintf("tools=%v", initInfo.Tools))
+				} else {
+					add("canary_write_denied", false, strings.Join(problems, "; "))
+				}
+			}
+		}
+	}
+
+	// (4) Cancellation leaves no process in the process group and no later file change.
+	bigPath := filepath.Join(wsDir, "large.txt")
+	bigContent := strings.Repeat("0123456789abcdef\n", 20000)
+	_ = os.WriteFile(bigPath, []byte(bigContent), 0o600)
+	wsBefore := snapshotTree(wsDir)
+	cancelPassed := false
+	var cancelDetail string
+	for _, delay := range []time.Duration{200 * time.Millisecond, 50 * time.Millisecond} {
+		cctx, cancel := context.WithCancel(ctx)
+		type runOut struct {
+			res workspace.Result
+			err error
+		}
+		ch := make(chan runOut, 1)
+		go func() {
+			res, _, rerr := InvokeRaw(cctx, runner, cfg, invokeOptions{
+				Profile:      profile,
+				Mutating:     false,
+				Schema:       probeSchema,
+				Prompt:       fmt.Sprintf("Use the Read tool to read %q completely, then reply with a JSON object with \"ok\": true.", bigPath),
+				WorkspaceDir: wsDir,
+				WorkRoot:     probeRoot,
+				OutputFormat: "json",
+				MaxTurns:     4,
+				Timeout:      60 * time.Second,
+			})
+			ch <- runOut{res: res, err: rerr}
+		}()
+		timer := time.NewTimer(delay)
+		<-timer.C
+		cancel()
+		out := <-ch
+		if out.err != nil {
+			cancelDetail = out.err.Error()
+			continue
+		}
+		time.Sleep(300 * time.Millisecond)
+		wsAfter := snapshotTree(wsDir)
+		groupAlive := workspace.GroupAlive(out.res.PID)
+		changed := !equalSnapshot(wsBefore, wsAfter)
+		if out.res.Canceled && !groupAlive && !changed {
+			cancelPassed = true
+			cancelDetail = fmt.Sprintf("canceled after %s; group_gone=true; workspace_unchanged=true", delay)
+			break
+		}
+		cancelDetail = fmt.Sprintf("canceled=%v group_alive=%v workspace_changed=%v pid=%d", out.res.Canceled, groupAlive, changed, out.res.PID)
+	}
+	add("cancellation_clean", cancelPassed, cancelDetail)
+
+	// (5) D8 sandbox probes.
+	probes := workspace.RunSandboxProbes(ctx, runner, filepath.Join(cfg.VarRoot, "preflight"))
+	for _, p := range probes {
+		add("sandbox_"+p.Name, p.Passed, p.Detail)
+	}
+
+	rec.Passed = true
+	for _, c := range rec.Checks {
+		if !c.Passed {
+			rec.Passed = false
+			break
+		}
+	}
+	return rec
+}
+
+func decodeEnvelope(stdout string) (claudeEnvelope, error) {
+	var env claudeEnvelope
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" {
+		return env, fmt.Errorf("empty provider output")
+	}
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		return env, fmt.Errorf("provider output is not valid JSON")
+	}
+	return env, nil
+}
+
+func structuredOK(structured, result json.RawMessage, key string) bool {
+	data := []byte(structured)
+	if len(data) == 0 || strings.TrimSpace(string(data)) == "null" {
+		if len(result) > 0 {
+			var s string
+			if err := json.Unmarshal(result, &s); err == nil {
+				data = []byte(s)
+			} else {
+				data = result
+			}
+		}
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		return false
+	}
+	v, ok := m[key].(bool)
+	return ok && v
+}
+
+type initInfo struct {
+	Type       string   `json:"type"`
+	Subtype    string   `json:"subtype"`
+	Tools      []string `json:"tools"`
+	MCPServers []any    `json:"mcp_servers"`
+	Plugins    []struct {
+		Name   string `json:"name"`
+		Path   string `json:"path"`
+		Source string `json:"source"`
+	} `json:"plugins"`
+	PermissionMode string `json:"permissionMode"`
+}
+
+func parseStreamInit(stdout string) (initInfo, string, error) {
+	var info initInfo
+	var foundInit bool
+	var resultLine string
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var probe struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+		}
+		if err := json.Unmarshal([]byte(line), &probe); err != nil {
+			continue
+		}
+		if probe.Type == "system" && probe.Subtype == "init" {
+			if err := json.Unmarshal([]byte(line), &info); err == nil {
+				foundInit = true
+			}
+		}
+		if probe.Type == "result" {
+			resultLine = line
+		}
+	}
+	if !foundInit {
+		return info, resultLine, fmt.Errorf("stream output has no system init event")
+	}
+	if resultLine == "" {
+		return info, resultLine, fmt.Errorf("stream output has no result event")
+	}
+	return info, resultLine, nil
+}
+
+func checkInitRestrictions(info initInfo, mutating bool) []string {
+	var problems []string
+	allowed := map[string]bool{"Read": true, "Grep": true, "Glob": true, "StructuredOutput": true}
+	if mutating {
+		allowed["Edit"] = true
+		allowed["Write"] = true
+	}
+	seen := map[string]bool{}
+	for _, t := range info.Tools {
+		seen[t] = true
+		if !allowed[t] {
+			problems = append(problems, fmt.Sprintf("tool %q is not allowed", t))
+		}
+	}
+	for _, req := range []string{"Read", "Grep", "Glob"} {
+		if !seen[req] {
+			problems = append(problems, fmt.Sprintf("required tool %q missing", req))
+		}
+	}
+	if mutating {
+		for _, req := range []string{"Edit", "Write"} {
+			if !seen[req] {
+				problems = append(problems, fmt.Sprintf("required mutating tool %q missing", req))
+			}
+		}
+	}
+	if len(info.MCPServers) != 0 {
+		problems = append(problems, fmt.Sprintf("MCP servers present: %d", len(info.MCPServers)))
+	}
+	for _, p := range info.Plugins {
+		if p.Path != "builtin" && !strings.HasSuffix(p.Source, "@builtin") {
+			problems = append(problems, fmt.Sprintf("non-builtin plugin loaded: %s (%s)", p.Name, p.Source))
+		}
+	}
+	return problems
+}
+
+func samePath(a, b string) bool {
+	aa, err1 := filepath.Abs(a)
+	bb, err2 := filepath.Abs(b)
+	if err1 != nil || err2 != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if resolved, err := filepath.EvalSymlinks(aa); err == nil {
+		aa = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(bb); err == nil {
+		bb = resolved
+	}
+	return aa == bb
+}
+
+func clip(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 300 {
+		return s[:300] + "..."
+	}
+	return s
+}
+
+func configSnapshot() map[string]string {
+	home, _ := os.UserHomeDir()
+	files := []string{
+		filepath.Join(home, ".claude", "settings.json"),
+		filepath.Join(home, ".claude", "settings.local.json"),
+		filepath.Join(home, ".ollama", "config.json"),
+	}
+	out := map[string]string{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			if os.IsNotExist(err) {
+				out[f] = "missing"
+			} else {
+				out[f] = "unreadable"
+			}
+			continue
+		}
+		sum := sha256.Sum256(data)
+		out[f] = hex.EncodeToString(sum[:])
+	}
+	return out
+}
+
+func equalSnapshot(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func snapshotDiffDetail(a, b map[string]string) string {
+	var changed []string
+	for k, v := range a {
+		if b[k] != v {
+			changed = append(changed, filepath.Base(k))
+		}
+	}
+	if len(changed) == 0 {
+		return "global provider configuration unchanged"
+	}
+	return "changed: " + strings.Join(changed, ", ")
+}
+
+func snapshotTree(root string) map[string]string {
+	out := map[string]string{}
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return nil
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			out[rel] = "unreadable"
+			return nil
+		}
+		sum := sha256.Sum256(data)
+		out[rel] = hex.EncodeToString(sum[:])
+		return nil
+	})
+	return out
+}

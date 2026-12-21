@@ -1,0 +1,352 @@
+package state
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Metrics struct {
+	Workflows                int               `json:"workflows"`
+	TerminalWorkflows        int               `json:"terminal_workflows"`
+	CompletedWorkflows       int               `json:"completed_workflows"`
+	FailedWorkflows          int               `json:"failed_workflows"`
+	SuccessRate              *float64          `json:"success_rate"`
+	TasksCompleted           int               `json:"tasks_completed"`
+	TasksFailed              int               `json:"tasks_failed"`
+	TaskSuccessRate          *float64          `json:"task_success_rate"`
+	RetryWorkflows           int               `json:"retry_workflows"`
+	RetryEvents              int               `json:"retry_events"`
+	RetryFrequency           *float64          `json:"retry_frequency"`
+	FallbackWorkflows        int               `json:"fallback_workflows"`
+	FallbackEvents           int               `json:"fallback_events"`
+	FallbackFrequency        *float64          `json:"fallback_frequency"`
+	RollbackWorkflows        int               `json:"rollback_workflows"`
+	RollbackEvents           int               `json:"rollback_events"`
+	RollbackFrequency        *float64          `json:"rollback_frequency"`
+	MTTRSeconds              *float64          `json:"mttr_seconds"`
+	RecoveredCount           int               `json:"recovered_count"`
+	UnrecoveredRecoveries    int               `json:"unrecovered_recoveries"`
+	EndToEndLatencySeconds   *float64          `json:"end_to_end_latency_seconds"`
+	TaskAttempts             int               `json:"task_attempts"`
+	AttemptsByOrigin         map[string]int    `json:"attempts_by_origin"`
+	WorkflowsByOrigin        map[string]int    `json:"workflows_by_origin"`
+	ControlledFaultWorkflows int               `json:"controlled_fault_workflows"`
+	InfrastructureFailures   int               `json:"infrastructure_failures"`
+	WorkflowDetails          []WorkflowSummary `json:"workflow_details,omitempty"`
+}
+
+type WorkflowSummary struct {
+	ID        string         `json:"id"`
+	Status    string         `json:"status"`
+	Origin    string         `json:"origin,omitempty"`
+	StartedAt string         `json:"started_at,omitempty"`
+	EndedAt   string         `json:"ended_at,omitempty"`
+	TasksDone int            `json:"tasks_completed"`
+	TasksFail int            `json:"tasks_failed"`
+	Retries   int            `json:"retry_events"`
+	Fallbacks int            `json:"fallback_events"`
+	Rollbacks int            `json:"rollback_events"`
+	Attempts  int            `json:"task_attempts"`
+	Origins   map[string]int `json:"attempts_by_origin,omitempty"`
+}
+
+type recoveryRecord struct {
+	started   time.Time
+	completed time.Time
+	done      bool
+}
+
+type workflowAccum struct {
+	id           string
+	start        time.Time
+	terminal     string
+	terminalAt   time.Time
+	origin       string
+	retries      int
+	fallbacks    int
+	rollbacks    int
+	tasksDone    int
+	tasksFail    int
+	attempts     int
+	origins      map[string]int
+	hasFault     bool
+	infra        bool
+	recoveries   map[string]*recoveryRecord
+	taskOutcome  map[string]string
+	attemptsSeen map[string]bool
+}
+
+func rate(num, den int) *float64 {
+	if den == 0 {
+		return nil
+	}
+	v := float64(num) / float64(den)
+	return &v
+}
+
+func eventRecoveryID(e Event) string {
+	if e.Detail == nil {
+		return ""
+	}
+	if v, ok := e.Detail["recovery_id"]; ok {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func eventPlanRevision(e Event) int {
+	if e.Detail == nil {
+		return 0
+	}
+	switch v := e.Detail["plan_revision"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case jsonNumber:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	}
+	return 0
+}
+
+// jsonNumber avoids importing encoding/json just for the interface assertion.
+type jsonNumber interface {
+	Int64() (int64, error)
+}
+
+// ComputeMetrics derives reliability metrics strictly from recorded events.
+func ComputeMetrics(events []Event) Metrics {
+	workflows := map[string]*workflowAccum{}
+	order := []string{}
+	get := func(id string) *workflowAccum {
+		if a, ok := workflows[id]; ok {
+			return a
+		}
+		a := &workflowAccum{
+			id:           id,
+			origins:      map[string]int{},
+			recoveries:   map[string]*recoveryRecord{},
+			taskOutcome:  map[string]string{},
+			attemptsSeen: map[string]bool{},
+		}
+		workflows[id] = a
+		order = append(order, id)
+		return a
+	}
+	for _, e := range events {
+		if e.Workflow == "" {
+			continue
+		}
+		a := get(e.Workflow)
+		switch e.Type {
+		case EventWorkflowStarted:
+			if a.start.IsZero() {
+				a.start = e.Time
+			}
+			if e.Origin != "" {
+				a.origin = e.Origin
+			}
+		case EventWorkflowCompleted:
+			a.terminal = "completed"
+			a.terminalAt = e.Time
+		case EventWorkflowFailed:
+			a.terminal = "failed"
+			a.terminalAt = e.Time
+			if e.Detail != nil {
+				if reason, ok := e.Detail["reason"].(string); ok && strings.Contains(reason, "infrastructure failure") {
+					a.infra = true
+				}
+			}
+		case EventTaskStarted:
+			// Attempts restored after a graceful stop or rerun after clarification reuse
+			// the same attempt number; count each (task, plan revision, attempt) once.
+			key := e.Task + "|" + strconv.Itoa(eventPlanRevision(e)) + "|" + strconv.Itoa(e.Attempt)
+			if a.attemptsSeen[key] {
+				continue
+			}
+			a.attemptsSeen[key] = true
+			a.attempts++
+			if e.Origin != "" {
+				a.origins[e.Origin]++
+				if e.Origin == OriginControlledFault {
+					a.hasFault = true
+				}
+			}
+		case EventTaskCompleted:
+			if e.Task != "" {
+				a.taskOutcome[e.Task] = "completed"
+			}
+		case EventTaskFailed:
+			if e.Task != "" {
+				a.taskOutcome[e.Task] = "failed"
+			}
+			if e.Outcome == "infrastructure" {
+				a.infra = true
+			}
+		case EventRetry:
+			a.retries++
+		case EventFallback:
+			a.fallbacks++
+		case EventRollback:
+			a.rollbacks++
+		case EventRecoveryStarted:
+			id := eventRecoveryID(e)
+			if id == "" {
+				id = fmt.Sprintf("%s#%d", e.Workflow, e.Seq)
+			}
+			if _, ok := a.recoveries[id]; !ok {
+				a.recoveries[id] = &recoveryRecord{started: e.Time}
+			}
+		case EventRecoveryCompleted:
+			id := eventRecoveryID(e)
+			if id == "" {
+				id = fmt.Sprintf("%s#%d", e.Workflow, e.Seq)
+			}
+			if r, ok := a.recoveries[id]; ok && !r.done {
+				r.completed = e.Time
+				r.done = true
+			}
+		}
+	}
+
+	for _, a := range workflows {
+		for _, outcome := range a.taskOutcome {
+			if outcome == "completed" {
+				a.tasksDone++
+			} else {
+				a.tasksFail++
+			}
+		}
+	}
+
+	m := Metrics{
+		Workflows:         len(order),
+		AttemptsByOrigin:  map[string]int{},
+		WorkflowsByOrigin: map[string]int{},
+	}
+	var mttrSum float64
+	var e2eSum float64
+	var e2eCount int
+	for _, id := range order {
+		a := workflows[id]
+		ws := WorkflowSummary{
+			ID:        a.id,
+			Origin:    a.origin,
+			TasksDone: a.tasksDone,
+			TasksFail: a.tasksFail,
+			Retries:   a.retries,
+			Fallbacks: a.fallbacks,
+			Rollbacks: a.rollbacks,
+			Attempts:  a.attempts,
+			Origins:   a.origins,
+		}
+		if !a.start.IsZero() {
+			ws.StartedAt = a.start.UTC().Format(time.RFC3339Nano)
+		}
+		if a.terminal != "" {
+			ws.Status = a.terminal
+			m.TerminalWorkflows++
+			if a.terminal == "completed" {
+				m.CompletedWorkflows++
+			} else {
+				m.FailedWorkflows++
+			}
+			if a.retries > 0 {
+				m.RetryWorkflows++
+			}
+			if a.fallbacks > 0 {
+				m.FallbackWorkflows++
+			}
+			if a.rollbacks > 0 {
+				m.RollbackWorkflows++
+			}
+			if !a.start.IsZero() && !a.terminalAt.IsZero() {
+				d := a.terminalAt.Sub(a.start).Seconds()
+				if d >= 0 {
+					e2eSum += d
+					e2eCount++
+				}
+			}
+			if !a.terminalAt.IsZero() {
+				ws.EndedAt = a.terminalAt.UTC().Format(time.RFC3339Nano)
+			}
+		} else {
+			ws.Status = "in_progress"
+		}
+		m.RetryEvents += a.retries
+		m.FallbackEvents += a.fallbacks
+		m.RollbackEvents += a.rollbacks
+		m.TasksCompleted += a.tasksDone
+		m.TasksFailed += a.tasksFail
+		m.TaskAttempts += a.attempts
+		for origin, n := range a.origins {
+			m.AttemptsByOrigin[origin] += n
+		}
+		if a.origin != "" {
+			m.WorkflowsByOrigin[a.origin]++
+		}
+		if a.hasFault {
+			m.ControlledFaultWorkflows++
+		}
+		if a.infra {
+			m.InfrastructureFailures++
+		}
+		for _, r := range a.recoveries {
+			if r.done {
+				if d := r.completed.Sub(r.started).Seconds(); d >= 0 {
+					mttrSum += d
+					m.RecoveredCount++
+				}
+			} else {
+				m.UnrecoveredRecoveries++
+			}
+		}
+		m.WorkflowDetails = append(m.WorkflowDetails, ws)
+	}
+
+	m.SuccessRate = rate(m.CompletedWorkflows, m.TerminalWorkflows)
+	m.TaskSuccessRate = rate(m.TasksCompleted, m.TasksCompleted+m.TasksFailed)
+	m.RetryFrequency = rate(m.RetryWorkflows, m.TerminalWorkflows)
+	m.FallbackFrequency = rate(m.FallbackWorkflows, m.TerminalWorkflows)
+	m.RollbackFrequency = rate(m.RollbackWorkflows, m.TerminalWorkflows)
+	if m.RecoveredCount > 0 {
+		v := mttrSum / float64(m.RecoveredCount)
+		m.MTTRSeconds = &v
+	}
+	if e2eCount > 0 {
+		v := e2eSum / float64(e2eCount)
+		m.EndToEndLatencySeconds = &v
+	}
+	return m
+}
+
+// ScanWorkflowEvents reads every workflow's events.jsonl under varRoot.
+func ScanWorkflowEvents(varRoot string) ([]Event, error) {
+	ids, err := ListWorkflowIDs(varRoot)
+	if err != nil {
+		return nil, err
+	}
+	var all []Event
+	for _, id := range ids {
+		path := filepath.Join(varRoot, "workflows", id, "events.jsonl")
+		evs, err := ReadEvents(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		all = append(all, evs...)
+	}
+	return all, nil
+}

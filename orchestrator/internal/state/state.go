@@ -1,0 +1,393 @@
+// Package state owns the local workflow records: atomic state.json,
+// append-only events.jsonl, hashed artifacts, and event-derived metrics.
+package state
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type Status string
+
+const (
+	StatusRunning       Status = "running"
+	StatusAwaitingHuman Status = "awaiting_human"
+	StatusStopped       Status = "stopped"
+	StatusFailed        Status = "failed"
+	StatusCompleted     Status = "completed"
+)
+
+type TaskStatus string
+
+const (
+	TaskPending TaskStatus = "pending"
+	TaskRunning TaskStatus = "running"
+	TaskDone    TaskStatus = "done"
+	TaskFailed  TaskStatus = "failed"
+)
+
+const (
+	OriginRealProvider    = "REAL_PROVIDER"
+	OriginMock            = "MOCK"
+	OriginControlledFault = "CONTROLLED_FAULT"
+)
+
+const (
+	ApprovalDesign  = "design"
+	ApprovalPlan    = "plan"
+	ApprovalTask    = "task"
+	ApprovalRelease = "release"
+)
+
+const (
+	DecisionApproved = "approved"
+	DecisionRejected = "rejected"
+)
+
+type TaskSpec struct {
+	Key         string   `json:"key"`
+	Title       string   `json:"title"`
+	Skill       string   `json:"skill"`
+	Objective   string   `json:"objective"`
+	DependsOn   []string `json:"depends_on"`
+	Mutating    bool     `json:"mutating"`
+	WriteScope  []string `json:"write_scope"`
+	MaxAttempts int      `json:"max_attempts"`
+	HighImpact  bool     `json:"high_impact"`
+}
+
+type TaskState struct {
+	Spec                TaskSpec   `json:"spec"`
+	Status              TaskStatus `json:"status"`
+	Attempts            int        `json:"attempts"`
+	Revision            int        `json:"revision,omitempty"`
+	ClarificationRounds int        `json:"clarification_rounds,omitempty"`
+	FallbackUsed        bool       `json:"fallback_used,omitempty"`
+	NonFallbackable     bool       `json:"non_fallbackable,omitempty"`
+	Unrecoverable       bool       `json:"unrecoverable,omitempty"`
+	LastError           string     `json:"last_error,omitempty"`
+	Feedback            []string   `json:"feedback,omitempty"`
+	ResultStatus        string     `json:"result_status,omitempty"`
+	Summary             string     `json:"summary,omitempty"`
+	Findings            []string   `json:"findings,omitempty"`
+	Provider            string     `json:"provider,omitempty"`
+	Model               string     `json:"model,omitempty"`
+	Origin              string     `json:"origin,omitempty"`
+	LastArtifactHash    string     `json:"last_artifact_hash,omitempty"`
+	RecoveryID          string     `json:"recovery_id,omitempty"`
+}
+
+type Approval struct {
+	Kind        string    `json:"kind"`
+	Task        string    `json:"task,omitempty"`
+	SubjectHash string    `json:"subject_hash"`
+	Revision    int       `json:"revision"`
+	Decision    string    `json:"decision"`
+	Feedback    string    `json:"feedback,omitempty"`
+	Actor       string    `json:"actor"`
+	At          time.Time `json:"at"`
+}
+
+type Clarification struct {
+	Task      string    `json:"task"`
+	Revision  int       `json:"revision"`
+	Round     int       `json:"round"`
+	Questions []string  `json:"questions"`
+	Answers   []string  `json:"answers"`
+	Actor     string    `json:"actor"`
+	At        time.Time `json:"at"`
+}
+
+type ArtifactRef struct {
+	Task      string    `json:"task"`
+	Name      string    `json:"name"`
+	Revision  int       `json:"revision"`
+	Attempt   int       `json:"attempt"`
+	Path      string    `json:"path"`
+	Digest    string    `json:"digest"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type FaultSpec struct {
+	Skill   string `json:"skill"`
+	Attempt int    `json:"attempt"`
+	Fault   string `json:"fault"`
+	TaskKey string `json:"task_key,omitempty"`
+	Used    bool   `json:"used,omitempty"`
+}
+
+type Pending struct {
+	Kind             string   `json:"kind"` // approval | clarification
+	ApprovalKind     string   `json:"approval_kind,omitempty"`
+	Task             string   `json:"task,omitempty"`
+	SubjectHash      string   `json:"subject_hash,omitempty"`
+	Revision         int      `json:"revision,omitempty"`
+	Summary          string   `json:"summary,omitempty"`
+	Questions        []string `json:"questions,omitempty"`
+	Round            int      `json:"round,omitempty"`
+	ApprovalToken    string   `json:"approval_token,omitempty"`
+	DecisionRecorded bool     `json:"decision_recorded,omitempty"`
+}
+
+type State struct {
+	Version           int               `json:"version"`
+	ID                string            `json:"id"`
+	Request           string            `json:"request"`
+	Provider          string            `json:"provider"`
+	MockScript        string            `json:"mock_script,omitempty"`
+	Origin            string            `json:"origin"`
+	Status            Status            `json:"status"`
+	PlanRevision      int               `json:"plan_revision"`
+	SourceFingerprint string            `json:"source_fingerprint"`
+	Baseline          string            `json:"baseline,omitempty"`
+	Brownfield        bool              `json:"brownfield,omitempty"`
+	FallbackEnabled   bool              `json:"fallback_enabled,omitempty"`
+	PlanDigest        string            `json:"plan_digest,omitempty"`
+	PlanUpstream      map[string]string `json:"plan_upstream,omitempty"`
+	CandidatePlan     []TaskSpec        `json:"candidate_plan,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
+	Tasks             []TaskState       `json:"tasks"`
+	Approvals         []Approval        `json:"approvals"`
+	Clarifications    []Clarification   `json:"clarifications"`
+	Artifacts         []ArtifactRef     `json:"artifacts"`
+	Pending           *Pending          `json:"pending,omitempty"`
+	Faults            []FaultSpec       `json:"faults,omitempty"`
+}
+
+func NewState(id, request, provider, origin string, now time.Time) *State {
+	return &State{
+		Version:        1,
+		ID:             id,
+		Request:        request,
+		Provider:       provider,
+		Origin:         origin,
+		Status:         StatusRunning,
+		PlanRevision:   1,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Tasks:          []TaskState{},
+		Approvals:      []Approval{},
+		Clarifications: []Clarification{},
+		Artifacts:      []ArtifactRef{},
+		PlanUpstream:   map[string]string{},
+	}
+}
+
+func (s *State) Task(key string) *TaskState {
+	for i := range s.Tasks {
+		if s.Tasks[i].Spec.Key == key {
+			return &s.Tasks[i]
+		}
+	}
+	return nil
+}
+
+func (s *State) TaskIndex(key string) int {
+	for i := range s.Tasks {
+		if s.Tasks[i].Spec.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *State) CurrentPlanTasks() []TaskState {
+	var out []TaskState
+	for _, t := range s.Tasks {
+		if t.Revision == s.PlanRevision && !isSeedKey(t.Spec.Key) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *State) SeedTasks() []TaskState {
+	var out []TaskState
+	for _, t := range s.Tasks {
+		if isSeedKey(t.Spec.Key) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isSeedKey(key string) bool {
+	return key == "requirements" || key == "impact" || key == "architecture" || key == "planning"
+}
+
+func (s *State) AddArtifact(ref ArtifactRef) {
+	s.Artifacts = append(s.Artifacts, ref)
+}
+
+// LatestArtifacts returns the newest artifact per name for the given task key,
+// preferring the highest revision and attempt at or below maxRevision.
+func (s *State) LatestArtifacts(taskKey string, maxRevision int) []ArtifactRef {
+	best := map[string]ArtifactRef{}
+	for _, a := range s.Artifacts {
+		if a.Task != taskKey || a.Revision > maxRevision {
+			continue
+		}
+		cur, ok := best[a.Name]
+		if !ok || a.Revision > cur.Revision || (a.Revision == cur.Revision && a.Attempt >= cur.Attempt) {
+			best[a.Name] = a
+		}
+	}
+	names := make([]string, 0, len(best))
+	for name := range best {
+		names = append(names, name)
+	}
+	for i := 0; i < len(names); i++ {
+		for j := i + 1; j < len(names); j++ {
+			if names[j] < names[i] {
+				names[i], names[j] = names[j], names[i]
+			}
+		}
+	}
+	out := make([]ArtifactRef, 0, len(names))
+	for _, n := range names {
+		out = append(out, best[n])
+	}
+	return out
+}
+
+func (s *State) FindApproval(kind, task, subjectHash string, revision int) *Approval {
+	var found *Approval
+	for i := range s.Approvals {
+		a := s.Approvals[i]
+		if a.Kind != kind || a.Revision != revision || a.SubjectHash != subjectHash {
+			continue
+		}
+		if kind == ApprovalTask && a.Task != task {
+			continue
+		}
+		cp := a
+		if found == nil || !cp.At.Before(found.At) {
+			found = &cp
+		}
+	}
+	return found
+}
+
+func (s *State) LatestApproval(kind, task string) *Approval {
+	var found *Approval
+	for i := range s.Approvals {
+		a := s.Approvals[i]
+		if a.Kind != kind {
+			continue
+		}
+		if kind == ApprovalTask && a.Task != task {
+			continue
+		}
+		cp := a
+		if found == nil || !cp.At.Before(found.At) {
+			found = &cp
+		}
+	}
+	return found
+}
+
+type Store struct {
+	VarRoot    string
+	WorkflowID string
+}
+
+func NewStore(varRoot, workflowID string) *Store {
+	return &Store{VarRoot: varRoot, WorkflowID: workflowID}
+}
+
+func (s *Store) WorkflowsDir() string { return filepath.Join(s.VarRoot, "workflows") }
+func (s *Store) Dir() string          { return filepath.Join(s.WorkflowsDir(), s.WorkflowID) }
+func (s *Store) StatePath() string    { return filepath.Join(s.Dir(), "state.json") }
+func (s *Store) EventsPath() string   { return filepath.Join(s.Dir(), "events.jsonl") }
+func (s *Store) ArtifactsDir() string { return filepath.Join(s.Dir(), "artifacts") }
+func (s *Store) ProviderDir() string  { return filepath.Join(s.Dir(), "provider") }
+
+func (s *Store) Save(st *State) error {
+	if st == nil {
+		return errors.New("state: nil state")
+	}
+	if err := os.MkdirAll(s.Dir(), 0o755); err != nil {
+		return fmt.Errorf("state: create workflow dir: %w", err)
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return fmt.Errorf("state: marshal: %w", err)
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(s.Dir(), ".state-*.tmp")
+	if err != nil {
+		return fmt.Errorf("state: temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("state: write temp: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("state: sync temp: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("state: close temp: %w", err)
+	}
+	if err := os.Rename(tmpName, s.StatePath()); err != nil {
+		return fmt.Errorf("state: rename: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) Load() (*State, error) {
+	data, err := os.ReadFile(s.StatePath())
+	if err != nil {
+		return nil, fmt.Errorf("state: read %s: %w", s.StatePath(), err)
+	}
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, fmt.Errorf("state: decode %s: %w", s.StatePath(), err)
+	}
+	if st.ID == "" {
+		return nil, fmt.Errorf("state: %s has no workflow id", s.StatePath())
+	}
+	if st.PlanUpstream == nil {
+		st.PlanUpstream = map[string]string{}
+	}
+	return &st, nil
+}
+
+func ListWorkflowIDs(varRoot string) ([]string, error) {
+	dir := filepath.Join(varRoot, "workflows")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("state: list workflows: %w", err)
+	}
+	var ids []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, e.Name(), "state.json")); err == nil {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, nil
+}
+
+func NewID(now time.Time) (string, error) {
+	buf := make([]byte, 4)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("state: random id: %w", err)
+	}
+	return now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(buf), nil
+}

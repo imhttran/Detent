@@ -1,0 +1,256 @@
+package workflow
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"assessment/orchestrator/internal/skill"
+	"assessment/orchestrator/internal/state"
+	"assessment/orchestrator/internal/workspace"
+)
+
+const (
+	maxArtifactBytes      = 12000
+	maxTotalArtifactBytes = 48000
+	maxDiffBytes          = 120000
+	maxListBytes          = 6000
+	maxRequestBytes       = 20000
+	maxReleaseVerifyBytes = 24000
+)
+
+func TruncateNotice(s string, limit int) string {
+	if limit <= 0 || len(s) <= limit {
+		return s
+	}
+	omitted := len(s) - limit
+	return s[:limit] + fmt.Sprintf("\n[... truncated %d bytes; inspect the workspace for full content ...]\n", omitted)
+}
+
+type PromptOptions struct {
+	Root         string
+	Workspace    *workspace.Workspace
+	Store        *state.Store
+	State        *state.State
+	Task         *state.TaskState
+	ReleaseCheck string
+}
+
+func BuildPrompt(o PromptOptions) (string, error) {
+	if o.Task == nil || o.State == nil || o.Store == nil {
+		return "", fmt.Errorf("prompt: missing task/state/store")
+	}
+	sk, err := skill.Load(o.Root, o.Task.Spec.Skill)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	write := func(format string, args ...any) {
+		fmt.Fprintf(&b, format, args...)
+	}
+	write("# Orchestrated lifecycle task\n\n")
+	write("Skill: %s\nTask key: %s\nTask title: %s\nPlan revision: %d\n\n", o.Task.Spec.Skill, o.Task.Spec.Key, o.Task.Spec.Title, o.State.PlanRevision)
+	write("The current working directory is an isolated copy of the repository. Use your available file tools to inspect it; follow the skill instructions and task objective below.\n\n")
+	write("## Shared skill instructions (%s)\n\n%s\n\n", sk.Name, sk.Raw)
+	write("## Original request\n\n%s\n\n", TruncateNotice(o.State.Request, maxRequestBytes))
+	write("## Task objective\n\n%s\n\n", o.Task.Spec.Objective)
+	if o.Task.Spec.Mutating {
+		write("## Write scope\n\nMutating task. You may change only these repository-relative paths:\n")
+		for _, s := range o.Task.Spec.WriteScope {
+			write("- `%s`%s\n", s, map[bool]string{true: " (directory prefix)", false: ""}[strings.HasSuffix(s, "/")])
+		}
+		write("\nDo not modify any other path. Protected paths (for example `.git/`, `.agents/`, `.claude/`, `.github/`, `.githooks/`, `gradle/`, `gradlew*`, `orchestrator/`, `scripts/`, `config/`, `var/`, `Makefile`, `build.gradle`, `shortener/build.gradle`, `settings.gradle`, `go.mod`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.editorconfig`, `.gitattributes`, `.java-version`, `docs/ASSESSMENT.md`) are forbidden. Do not commit, push, tag, or bypass hooks. Do not create or read credentials.\n\n")
+	} else {
+		write("## Execution boundary\n\nRead-only task. Do not create, edit, or delete any file. Do not commit, push, or tag.\n\n")
+	}
+	write("## Workspace boundary\n\nOnly files under the current working directory (this isolated workspace) are accessible. Never attempt to read, search, list, grep, glob, or edit paths outside it, including host runtime paths such as the repository's `var/workflows`, `var/workspaces`, or `var/cache`; Claude Code confinement denies them. All required context and verification evidence are provided in this prompt or at workspace-relative paths inside the workspace.\n\n")
+
+	if o.Task.Spec.Skill == "planning" {
+		write("## Planning contract\n\n")
+		write("Return a non-empty `tasks` array using only canonical skills: requirements, architecture, planning, implementation, testing, review, documentation, release. Do not reuse seed task keys requirements, impact, architecture, or planning.\n")
+		write("The plan MUST contain at least one implementation (mutating), at least one testing, at least one documentation, at least one review, and exactly one release task. The release task must be read-only and must transitively depend on every other planned task. Dependencies must reference planned tasks or seed tasks and form an acyclic graph.\n")
+		write("Every mutating task must declare a non-empty `write_scope` of repository-relative paths (a trailing `/` means a directory prefix); read-only tasks must use an empty array. Write scopes must never name protected paths. `max_attempts` must be 1..3 (use 2 for normal tasks, 1 for simple low-risk documentation if appropriate). Set `high_impact` true only for changes needing explicit diff/artifact approval.\n")
+		write("Prefer the simplest reliable decomposition. Independent read-only tasks (for example correctness and security reviews) may share dependencies and run in parallel; mutating tasks run exclusively. Do not plan commits, pushes, or evidence documents.\n\n")
+	}
+
+	write("## Recorded clarifications\n\n")
+	if len(o.State.Clarifications) == 0 {
+		write("None.\n\n")
+	} else {
+		for i, c := range o.State.Clarifications {
+			write("Clarification %d (task %s, round %d):\n", i+1, c.Task, c.Round)
+			for j, q := range c.Questions {
+				write("- Q: %s\n", q)
+				if j < len(c.Answers) {
+					write("  A: %s\n", c.Answers[j])
+				}
+			}
+		}
+		write("\n")
+	}
+
+	if len(o.Task.Feedback) > 0 || o.Task.LastError != "" {
+		write("## Prior failure or review feedback\n\n")
+		for _, f := range o.Task.Feedback {
+			write("- %s\n", TruncateNotice(strings.TrimSpace(f), 4000))
+		}
+		if o.Task.LastError != "" {
+			write("- Last error: %s\n", TruncateNotice(strings.TrimSpace(o.Task.LastError), 4000))
+		}
+		write("\n")
+	}
+
+	ancestors := promptAncestors(o.Task.Spec.Key, o.State)
+	if len(ancestors) > 0 {
+		write("## Ancestor artifacts\n\n")
+		total := 0
+		for _, key := range ancestors {
+			refs := o.State.LatestArtifacts(key, o.State.PlanRevision)
+			if len(refs) == 0 {
+				continue
+			}
+			for _, ref := range refs {
+				if total >= maxTotalArtifactBytes {
+					write("[... remaining ancestor artifacts omitted after %d bytes; read them from the workspace or state if needed ...]\n\n", total)
+					total = maxTotalArtifactBytes + 1
+					break
+				}
+				data, err := state.ReadArtifact(o.Store, ref)
+				if err != nil {
+					return "", fmt.Errorf("prompt: %w", err)
+				}
+				remaining := maxTotalArtifactBytes - total
+				limit := maxArtifactBytes
+				if remaining < limit {
+					limit = remaining
+				}
+				content := TruncateNotice(string(data), limit)
+				write("### %s/%s (revision %d, attempt %d, sha256 %s)\n\n%s\n\n", ref.Task, ref.Name, ref.Revision, ref.Attempt, ref.Digest, content)
+				total += len(content)
+			}
+		}
+		if total == 0 {
+			write("No artifacts available.\n\n")
+		}
+	}
+
+	if o.Workspace != nil {
+		write("## Workspace context\n\n")
+		if files, err := o.Workspace.TrackedFiles(); err == nil {
+			write("Tracked files:\n```\n%s\n```\n\n", TruncateNotice(strings.Join(files, "\n"), maxListBytes))
+		}
+		if logSummary, err := o.Workspace.LogSummary(); err == nil && strings.TrimSpace(logSummary) != "" {
+			write("Checkpoint log:\n```\n%s\n```\n\n", TruncateNotice(strings.TrimSpace(logSummary), maxListBytes))
+		}
+		if stat, err := o.Workspace.DiffStat(); err == nil && strings.TrimSpace(stat) != "" {
+			write("Cumulative diff stat since baseline:\n```\n%s\n```\n\n", TruncateNotice(strings.TrimSpace(stat), maxListBytes))
+		}
+		if o.Task.Spec.Skill == "review" || o.Task.Spec.Skill == "release" {
+			diff, err := o.Workspace.CumulativeDiff()
+			if err != nil {
+				return "", fmt.Errorf("prompt: cumulative diff: %w", err)
+			}
+			if len(diff) == 0 {
+				write("Cumulative diff since baseline: (empty)\n\n")
+			} else {
+				write("Cumulative diff since baseline (baseline..HEAD):\n```diff\n%s\n```\n\n", TruncateNotice(string(diff), maxDiffBytes))
+			}
+		}
+	}
+
+	if o.ReleaseCheck != "" {
+		write("## Release verification evidence\n\n%s\n\n", TruncateNotice(o.ReleaseCheck, maxReleaseVerifyBytes))
+	}
+
+	write("## Output contract\n\n")
+	write("Return exactly one JSON object (no markdown fences, no trailing text) with these fields and no unknown fields:\n")
+	write("`status` (string), `summary` (non-empty string), `artifacts` (array of `{name, content}`), `findings` (string array), `open_questions` (string array), `tasks` (array; must be empty unless this is the planning task).\n")
+	write("Artifact names must be short filenames containing only letters, digits, dots, underscores, or hyphens (no slashes or path separators).\n")
+	write("Allowed status values for this skill: %s.\n", strings.Join(statusesForPrompt(o.Task.Spec.Skill), ", "))
+	if o.Task.Spec.Skill == "review" {
+		write("An APPROVED review must have no blocking findings and no open questions. Use CHANGES_REQUIRED with actionable findings when changes are required. Material blockers must begin with BLOCKING, BLOCKER, or MANDATORY.\n")
+	}
+	if o.Task.Spec.Skill == "release" {
+		write("A READY release must have no blocking findings and no open questions. Use BLOCKED or FAILED with a blocking finding otherwise. Do not claim gates or approvals that are not evidenced above.\n")
+	}
+	if o.Task.Spec.Skill == "planning" {
+		write("Each task object must contain exactly: key, title, skill, objective, depends_on, mutating, write_scope, max_attempts, high_impact.\n")
+	}
+	write("Raise `open_questions` only for a genuinely blocking ambiguity that cannot be resolved from the request, repository, or project documents; they block progress until a human answers.\n")
+	return b.String(), nil
+}
+
+func statusesForPrompt(skillName string) []string {
+	switch skillName {
+	case "review":
+		return []string{"APPROVED", "CHANGES_REQUIRED", "BLOCKED", "FAILED"}
+	case "release":
+		return []string{"READY", "BLOCKED", "FAILED"}
+	default:
+		return []string{"COMPLETED", "BLOCKED", "FAILED"}
+	}
+}
+
+func promptAncestors(taskKey string, st *state.State) []string {
+	switch taskKey {
+	case "requirements", "impact":
+		return nil
+	case "architecture":
+		if st.Task("impact") != nil {
+			return []string{"requirements", "impact"}
+		}
+		return []string{"requirements"}
+	case "planning":
+		out := []string{"requirements"}
+		if st.Task("impact") != nil {
+			out = append(out, "impact")
+		}
+		return append(out, "architecture")
+	}
+	out := []string{"requirements"}
+	if st.Task("impact") != nil {
+		out = append(out, "impact")
+	}
+	out = append(out, "architecture", "planning")
+	task := st.Task(taskKey)
+	if task == nil {
+		return out
+	}
+	seen := map[string]bool{}
+	for _, a := range out {
+		seen[a] = true
+	}
+	var stack []string
+	stack = append(stack, task.Spec.DependsOn...)
+	for len(stack) > 0 {
+		key := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seedKeys[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, key)
+		if dep := st.Task(key); dep != nil {
+			stack = append(stack, dep.Spec.DependsOn...)
+		}
+	}
+	// Keep deterministic ordering: seed keys first, then plan dependencies sorted.
+	sortPlanTail := out[0:0]
+	seedOrder := []string{"requirements", "impact", "architecture", "planning"}
+	var result []string
+	for _, k := range seedOrder {
+		for _, a := range out {
+			if a == k {
+				result = append(result, k)
+				break
+			}
+		}
+	}
+	for _, a := range out {
+		if !seedKeys[a] {
+			sortPlanTail = append(sortPlanTail, a)
+		}
+	}
+	sort.Strings(sortPlanTail)
+	return append(result, sortPlanTail...)
+}
