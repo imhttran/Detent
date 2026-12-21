@@ -1,0 +1,201 @@
+run: err=workflow <id> failed: provider policy failure in task impl: denied tool awaiting=false stopped=false
+--- events
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
+human task=architecture attempt=1 approval/requested origin= {"kind":"design","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
+human task=architecture attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"design","revision":1,"subject_hash":"<hex>"}
+engine task=architecture attempt=1 task_completed/COMPLETED origin=MOCK {"artifact_hash":"<hex>","model":"mock-model","provider":"mock"}
+engine task=planning attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"planning"}
+human task=planning attempt=1 approval/requested origin= {"kind":"plan","revision":1,"subject_hash":"<hex>","summary":"Approve plan revision 1 (digest <hex>): impl[implementation,mutating,attempts=2,high_impact=false,deps=] write_scope=README.md objective=Implement the feature; tests[testing,read-only,attempts=2,high_impact=false,deps=impl] write_scope=none objective=Add tests; docs[documentation,mutating,attempts=2,high_impact=false,deps=impl] write_scope=README.md objective=Update docs; review[review,read-only,attempts=2,high_impact=false,deps=docs|tests] write_scope=none objective=Review the change; release[release,read-only,attempts=2,high_impact=false,deps=review] write_scope=none objective=Assess release readiness"}
+human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","revision":1,"subject_hash":"<hex>"}
+engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mock-model","plan_digest":"<hex>","plan_revision":1,"provider":"mock"}
+engine task=impl attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
+engine task=impl attempt=1 policy/violation origin=MOCK {"model":"mock","provider":"mock","reason":"denied tool"}
+engine task=impl attempt=1 task_failed/policy origin=MOCK {"model":"mock","provider":"mock","reason":"denied tool"}
+engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"provider policy failure in task impl: denied tool"}
+--- state
+{
+ "Status": "failed",
+ "PlanRevision": 1,
+ "FallbackEnabled": false,
+ "WarmWait": false,
+ "Brownfield": false,
+ "CandidatePlan": 0,
+ "PlanUpstream": {
+  "architecture": "<hex>",
+  "requirements": "<hex>"
+ },
+ "Tasks": [
+  {
+   "Key": "requirements",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "architecture",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "planning",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "impl",
+   "Status": "failed",
+   "ResultStatus": "",
+   "Provider": "mock",
+   "Model": "mock",
+   "Origin": "",
+   "LastError": "denied tool",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": true,
+   "Unrecoverable": false,
+   "Feedback": [
+    "denied tool"
+   ]
+  },
+  {
+   "Key": "tests",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "docs",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "review",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "release",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  }
+ ],
+ "Approvals": [
+  {
+   "kind": "design",
+   "task": "architecture",
+   "subject_hash": "<hex>",
+   "revision": 1,
+   "decision": "approved",
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  },
+  {
+   "kind": "plan",
+   "task": "planning",
+   "subject_hash": "<hex>",
+   "revision": 1,
+   "decision": "approved",
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  }
+ ],
+ "Clarifications": null,
+ "Artifacts": [
+  "requirements/requirements.md r1 a1 <hex>",
+  "architecture/design.md r1 a1 <hex>",
+  "planning/plan.md r1 a1 <hex>"
+ ],
+ "Pending": null,
+ "Faults": null,
+ "IgnoreBefore": false,
+ "SourceFPSeen": true
+}

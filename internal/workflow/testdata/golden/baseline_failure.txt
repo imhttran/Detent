@@ -1,0 +1,75 @@
+run: err=workflow <id> failed: infrastructure failure: baseline sandbox verification failed: boom awaiting=false stopped=false
+--- events
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 verification/failed origin= {"command":"./scripts/verify.sh","exit_code":1,"infrastructure_failure":true,"output":"boom","stage":"baseline-sandbox","timed_out":false}
+engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"infrastructure failure: baseline sandbox verification failed: boom"}
+--- state
+{
+ "Status": "failed",
+ "PlanRevision": 1,
+ "FallbackEnabled": false,
+ "WarmWait": true,
+ "Brownfield": false,
+ "CandidatePlan": 0,
+ "PlanUpstream": {},
+ "Tasks": [
+  {
+   "Key": "requirements",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "architecture",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "planning",
+   "Status": "pending",
+   "ResultStatus": "",
+   "Provider": "",
+   "Model": "",
+   "Origin": "",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "",
+   "Attempts": 0,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  }
+ ],
+ "Approvals": null,
+ "Clarifications": null,
+ "Artifacts": null,
+ "Pending": null,
+ "Faults": null,
+ "IgnoreBefore": false,
+ "SourceFPSeen": true
+}

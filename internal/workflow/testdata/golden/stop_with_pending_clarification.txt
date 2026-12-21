@@ -1,0 +1,251 @@
+run: err=workflow <id> is awaiting human clarification for task "requirements": clarification required for task "requirements"
+Required clarification answers:
+  - Which?
+Run this exact command in a terminal to continue: detent resume <id>
+Consequences: nothing proceeds or reaches the repository until the required decision or clarification is entered; rejecting reruns the producing task within its attempt budget, and exhausting the budget fails the workflow.
+ awaiting=true stopped=false
+resume-cancelled: err=workflow stopped safely awaiting=false stopped=true
+resume: err=<nil> awaiting=false stopped=false
+--- events
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+human task=requirements attempt=1 clarification/requested origin= {"questions":["Which?"],"round":1}
+engine task= attempt=0 workflow_started/resumed origin=MOCK {"previous_status":"awaiting_human"}
+engine task= attempt=0 workflow_stopped/stopped origin= {"reason":"signal"}
+engine task= attempt=0 workflow_started/resumed origin=MOCK {"previous_status":"stopped"}
+human task=requirements attempt=0 clarification/answered origin= {"answers":["answer"],"questions":["Which?"],"round":1}
+engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
+human task=architecture attempt=1 approval/requested origin= {"kind":"design","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
+human task=architecture attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"design","revision":1,"subject_hash":"<hex>"}
+engine task=architecture attempt=1 task_completed/COMPLETED origin=MOCK {"artifact_hash":"<hex>","model":"mock-model","provider":"mock"}
+engine task=planning attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"planning"}
+human task=planning attempt=1 approval/requested origin= {"kind":"plan","revision":1,"subject_hash":"<hex>","summary":"Approve plan revision 1 (digest <hex>): impl[implementation,mutating,attempts=2,high_impact=false,deps=] write_scope=README.md objective=Implement the feature; tests[testing,read-only,attempts=2,high_impact=false,deps=impl] write_scope=none objective=Add tests; docs[documentation,mutating,attempts=2,high_impact=false,deps=impl] write_scope=README.md objective=Update docs; review[review,read-only,attempts=2,high_impact=false,deps=docs|tests] write_scope=none objective=Review the change; release[release,read-only,attempts=2,high_impact=false,deps=review] write_scope=none objective=Assess release readiness"}
+human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","revision":1,"subject_hash":"<hex>"}
+engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mock-model","plan_digest":"<hex>","plan_revision":1,"provider":"mock"}
+engine task=impl attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
+engine task=impl attempt=1 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}
+engine task=impl attempt=1 task_completed/COMPLETED origin=MOCK {"commit":"<hex>","diff_hash":"<hex>","findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=docs attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"documentation"}
+engine task=docs attempt=1 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}
+engine task=docs attempt=1 task_completed/COMPLETED origin=MOCK {"commit":"<hex>","diff_hash":"<hex>","findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=tests attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"testing"}
+engine task=tests attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
+engine task=review attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"review"}
+engine task=review attempt=1 task_completed/APPROVED origin=MOCK {"findings":1,"model":"mock-model","provider":"mock","result_status":"APPROVED"}
+engine task=release attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"release"}
+engine task=release attempt=1 verification/passed origin=MOCK {"exit_code":0,"stage":"verify_all"}
+human task=release attempt=1 approval/requested origin= {"kind":"release","revision":1,"subject_hash":"<hex>","summary":"Approve release readiness for task \"release\" at plan revision 1 (cumulative diff sha256 <hex>)."}
+human task=release attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"release","revision":1,"subject_hash":"<hex>"}
+engine task=release attempt=1 task_completed/READY origin=MOCK {"model":"mock-model","provider":"mock"}
+engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision":1,"release_subject_hash":"<hex>"}
+--- state
+{
+ "Status": "completed",
+ "PlanRevision": 1,
+ "FallbackEnabled": false,
+ "WarmWait": false,
+ "Brownfield": false,
+ "CandidatePlan": 0,
+ "PlanUpstream": {
+  "architecture": "<hex>",
+  "requirements": "<hex>"
+ },
+ "Tasks": [
+  {
+   "Key": "requirements",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 1,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "architecture",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "planning",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "impl",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "tests",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "docs",
+   "Status": "done",
+   "ResultStatus": "COMPLETED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "review",
+   "Status": "done",
+   "ResultStatus": "APPROVED",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  },
+  {
+   "Key": "release",
+   "Status": "done",
+   "ResultStatus": "READY",
+   "Provider": "mock",
+   "Model": "mock-model",
+   "Origin": "MOCK",
+   "LastError": "",
+   "RecoveryID": "",
+   "ArtifactHash": "<hex>",
+   "Attempts": 1,
+   "ClarificationRounds": 0,
+   "FallbackUsed": false,
+   "NonFallbackable": false,
+   "Unrecoverable": false,
+   "Feedback": null
+  }
+ ],
+ "Approvals": [
+  {
+   "kind": "design",
+   "task": "architecture",
+   "subject_hash": "<hex>",
+   "revision": 1,
+   "decision": "approved",
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  },
+  {
+   "kind": "plan",
+   "task": "planning",
+   "subject_hash": "<hex>",
+   "revision": 1,
+   "decision": "approved",
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  },
+  {
+   "kind": "release",
+   "task": "release",
+   "subject_hash": "<hex>",
+   "revision": 1,
+   "decision": "approved",
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  }
+ ],
+ "Clarifications": [
+  {
+   "task": "requirements",
+   "revision": 1,
+   "round": 1,
+   "questions": [
+    "Which?"
+   ],
+   "answers": [
+    "answer"
+   ],
+   "actor": "human",
+   "at": "0001-01-01T00:00:00Z"
+  }
+ ],
+ "Artifacts": [
+  "requirements/requirements.md r1 a1 <hex>",
+  "architecture/design.md r1 a1 <hex>",
+  "planning/plan.md r1 a1 <hex>",
+  "docs/docs.md r1 a1 <hex>",
+  "tests/tests.md r1 a1 <hex>",
+  "review/review.md r1 a1 <hex>",
+  "release/release.md r1 a1 <hex>"
+ ],
+ "Pending": null,
+ "Faults": null,
+ "IgnoreBefore": false,
+ "SourceFPSeen": true
+}
