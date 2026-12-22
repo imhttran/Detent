@@ -18,6 +18,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D12 | Deferred enhancements tracked as roadmap items, not implemented during migration          | Accepted                                                     |
 | D13 | Workspace hardening against target and agent content                                      | Accepted (implemented)                                       |
 | D14 | macOS verification runs locally; macOS CI is on demand and for releases                   | Accepted (implemented)                                       |
+| D15 | Path-filtered pre-push fast path                                                          | Accepted (implemented)                                       |
 | D16 | Skill-only GitHub Project pickup workflow (Phase 1)                                       | Accepted (implemented)                                       |
 | D17 | Bounded independent review and remediation                                                | Accepted (implemented)                                       |
 
