@@ -153,6 +153,7 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Mutating:     spec.Mutating,
 		Profile:      info.profile,
 	})
+	res.duration = resp.Duration
 	if resp.Provider != "" {
 		res.provider = resp.Provider
 	}

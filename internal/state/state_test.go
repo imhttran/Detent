@@ -332,6 +332,107 @@ func TestMetricsProviderAndModelAttribution(t *testing.T) {
 	}
 }
 
+func TestMetricsReviewerAttribution(t *testing.T) {
+	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	events := []Event{
+		{Seq: 1, Time: at(0), Workflow: "w1", Type: EventWorkflowStarted, Origin: OriginRealProvider},
+		{Seq: 2, Time: at(1), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(1), "skill": "review", "provider": "ollama", "model": "inkling-2-small:cloud",
+		}},
+		// Duplicate task_started for an interrupted attempt must not double count.
+		{Seq: 3, Time: at(1), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(1), "skill": "review", "provider": "ollama", "model": "inkling-2-small:cloud",
+		}},
+		{Seq: 4, Time: at(2), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "APPROVED", Detail: map[string]any{
+			"duration_ms": float64(1200), "provider": "ollama", "model": "inkling-2-small:cloud", "review_independent": true,
+		}},
+		{Seq: 5, Time: at(3), Workflow: "w1", Task: "impl", Attempt: 1, Origin: OriginMock, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(1), "skill": "implementation", "provider": "mock", "model": "mock",
+		}},
+		{Seq: 6, Time: at(4), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginControlledFault, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(2), "skill": "review", "provider": "controlled_fault", "model": "controlled_fault",
+		}},
+		{Seq: 7, Time: at(5), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "CHANGES_REQUIRED", Detail: map[string]any{
+			"duration_ms": float64(300), "review_independent": true,
+		}},
+		{Seq: 8, Time: at(6), Workflow: "w1", Task: "review", Attempt: 2, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(2), "skill": "review", "provider": "mock", "model": "mock",
+		}},
+		{Seq: 9, Time: at(7), Workflow: "w1", Task: "review", Attempt: 2, Type: EventTaskFailed, Outcome: "timeout", Detail: map[string]any{
+			"duration_ms": int64(50), "review_independent": false,
+		}},
+		{Seq: 10, Time: at(8), Workflow: "w1", Type: EventWorkflowFailed},
+	}
+	m := ComputeMetrics(events)
+	if m.ReviewerAttempts != 3 {
+		t.Fatalf("reviewer attempts = %d, want 3 (implementation and duplicate are excluded)", m.ReviewerAttempts)
+	}
+	if m.ReviewerAttemptsByOrigin[OriginRealProvider] != 2 || m.ReviewerAttemptsByOrigin[OriginControlledFault] != 1 {
+		t.Fatalf("reviewer origins = %v", m.ReviewerAttemptsByOrigin)
+	}
+	if m.ReviewerAttemptsByProvider["ollama"] != 1 || m.ReviewerAttemptsByProvider["controlled_fault"] != 1 || m.ReviewerAttemptsByProvider["mock"] != 1 {
+		t.Fatalf("reviewer providers = %v", m.ReviewerAttemptsByProvider)
+	}
+	if m.ReviewerAttemptsByModel["inkling-2-small:cloud"] != 1 || m.ReviewerAttemptsByModel["controlled_fault"] != 1 || m.ReviewerAttemptsByModel["mock"] != 1 {
+		t.Fatalf("reviewer models = %v", m.ReviewerAttemptsByModel)
+	}
+	if m.ReviewerOutcomes["APPROVED"] != 1 || m.ReviewerOutcomes["CHANGES_REQUIRED"] != 1 || m.ReviewerOutcomes["timeout"] != 1 {
+		t.Fatalf("reviewer outcomes = %v", m.ReviewerOutcomes)
+	}
+	if m.ReviewerDurationMS != 1550 {
+		t.Fatalf("reviewer duration = %d, want 1550", m.ReviewerDurationMS)
+	}
+	if m.AttemptsByProvider["mock"] != 2 {
+		t.Fatalf("non-review attempts also aggregate normally: %v", m.AttemptsByProvider)
+	}
+}
+
+func TestMetricsReviewerLegacyEvents(t *testing.T) {
+	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	events := []Event{
+		{Seq: 1, Time: base, Workflow: "w1", Type: EventWorkflowStarted, Origin: OriginRealProvider},
+		{Seq: 2, Time: base.Add(time.Second), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(1), "skill": "review", "provider": "claude", "model": "sonnet",
+		}},
+		{Seq: 3, Time: base.Add(2 * time.Second), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "APPROVED"},
+		{Seq: 4, Time: base.Add(3 * time.Second), Workflow: "w1", Type: EventWorkflowCompleted},
+	}
+	m := ComputeMetrics(events)
+	if m.ReviewerAttempts != 1 || m.ReviewerOutcomes["APPROVED"] != 1 || m.ReviewerAttemptsByProvider["claude"] != 1 || m.ReviewerAttemptsByModel["sonnet"] != 1 {
+		t.Fatalf("legacy review events not attributed: %+v", m)
+	}
+	if m.ReviewerDurationMS != 0 {
+		t.Fatalf("legacy review duration = %d, want 0", m.ReviewerDurationMS)
+	}
+}
+
+func TestMetricsReviewerTaskKeyReuseAcrossRevisions(t *testing.T) {
+	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	events := []Event{
+		{Seq: 1, Time: at(0), Workflow: "w1", Type: EventWorkflowStarted, Origin: OriginRealProvider},
+		{Seq: 2, Time: at(1), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(1), "skill": "review", "provider": "ollama", "model": "inkling-2-small:cloud",
+		}},
+		{Seq: 3, Time: at(2), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "APPROVED", Detail: map[string]any{
+			"duration_ms": float64(100), "review_independent": true,
+		}},
+		// A crafted replan may reuse the same key for a non-review task.
+		{Seq: 4, Time: at(3), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(2), "skill": "implementation", "provider": "mock", "model": "mock",
+		}},
+		{Seq: 5, Time: at(4), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "COMPLETED", Detail: map[string]any{
+			"duration_ms": float64(999),
+		}},
+		{Seq: 6, Time: at(5), Workflow: "w1", Type: EventWorkflowCompleted},
+	}
+	m := ComputeMetrics(events)
+	if m.ReviewerAttempts != 1 || m.ReviewerOutcomes["APPROVED"] != 1 || m.ReviewerOutcomes["COMPLETED"] != 0 || m.ReviewerDurationMS != 100 {
+		t.Fatalf("reviewer metrics contaminated by reused non-review task key: %+v", m)
+	}
+}
+
 func assertRate(t *testing.T, name string, got *float64, want float64) {
 	t.Helper()
 	if got == nil {

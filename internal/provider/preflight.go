@@ -212,7 +212,8 @@ func ProviderVersion(ctx context.Context, runner workspace.Runner, cfg Config, p
 
 // RequirePreflight fails closed when no current passing primary preflight
 // record exists; fallback is enabled only when configured, its provider CLI is
-// available, and its own current passing record exists.
+// available, and its own current passing record exists. When a reviewer binding
+// is configured, its own current passing record is also required.
 func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) (fallbackEnabled bool, err error) {
 	cfg = cfg.WithDefaults()
 	if err := cfg.Validate(); err != nil {
@@ -236,6 +237,22 @@ func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) 
 	}
 	if !primaryOK {
 		return false, fmt.Errorf("preflight: current passing primary record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution")
+	}
+	if cfg.ReviewerConfigured() {
+		reviewerVersion, rerr := ProviderVersion(ctx, runner, cfg, ProfileReviewer)
+		if rerr != nil {
+			return false, fmt.Errorf("preflight: reviewer provider unavailable: %s; run `detent preflight` before real provider execution", RedactSecrets(rerr.Error(), secretEnvValues()...))
+		}
+		reviewerKey := PreflightKey(cfg, ProfileReviewer, reviewerVersion, digest)
+		var reviewerOK bool
+		for _, r := range f.Records {
+			if r.Profile == ProfileReviewer && r.Key == reviewerKey && r.Passed {
+				reviewerOK = true
+			}
+		}
+		if !reviewerOK {
+			return false, fmt.Errorf("preflight: current passing reviewer record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution")
+		}
 	}
 	if !cfg.FallbackEnabled {
 		return false, nil
@@ -267,9 +284,13 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 	var file PreflightFile
 	file.Version = 1
 	var primaryRecord Record
+	var reviewerRecord Record
 	profiles := []string{ProfilePrimary}
 	if cfg.FallbackEnabled {
 		profiles = append(profiles, ProfileFallback)
+	}
+	if cfg.ReviewerConfigured() {
+		profiles = append(profiles, ProfileReviewer)
 	}
 	for _, profile := range profiles {
 		var rec Record
@@ -299,12 +320,18 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 		if err := SavePreflight(cfg.VarRoot, rec); err != nil {
 			return file, err
 		}
-		if profile == ProfilePrimary {
+		switch profile {
+		case ProfilePrimary:
 			primaryRecord = rec
+		case ProfileReviewer:
+			reviewerRecord = rec
 		}
 	}
 	if !primaryRecord.Passed {
 		return file, fmt.Errorf("preflight: primary profile failed checks; refusing real provider execution")
+	}
+	if cfg.ReviewerConfigured() && !reviewerRecord.Passed {
+		return file, fmt.Errorf("preflight: reviewer profile failed checks; refusing real provider execution")
 	}
 	return file, nil
 }

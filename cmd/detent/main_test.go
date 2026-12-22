@@ -51,13 +51,14 @@ func TestEngineForHonorsTrustedConfigDir(t *testing.T) {
 	for _, key := range []string{
 		"DETENT_PRIMARY_PROVIDER", "DETENT_PRIMARY_MODEL",
 		"DETENT_FALLBACK_PROVIDER", "DETENT_FALLBACK_MODEL",
+		"DETENT_REVIEWER_PROVIDER", "DETENT_REVIEWER_MODEL",
 		"DETENT_FALLBACK_ENABLED", "DETENT_CLAUDE_BIN", "DETENT_OLLAMA_BIN",
 		"DETENT_TASK_TIMEOUT", "DETENT_MAX_TURNS",
 	} {
 		t.Setenv(key, "")
 	}
 	configDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte("DETENT_PRIMARY_PROVIDER=claude\nDETENT_PRIMARY_MODEL=config-dir-model\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, ".env"), []byte("DETENT_PRIMARY_PROVIDER=claude\nDETENT_PRIMARY_MODEL=config-dir-model\nDETENT_REVIEWER_PROVIDER=ollama\nDETENT_REVIEWER_MODEL=config-dir-reviewer\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("DETENT_CONFIG_DIR", configDir)
@@ -79,16 +80,30 @@ func TestEngineForHonorsTrustedConfigDir(t *testing.T) {
 	if eng.Config.PrimaryProvider != provider.ProviderClaude || eng.Config.PrimaryModel != "config-dir-model" {
 		t.Fatalf("engine did not honor DETENT_CONFIG_DIR: %+v", eng.Config)
 	}
+	if eng.Config.ReviewerProvider != provider.ProviderOllama || eng.Config.ReviewerModel != "config-dir-reviewer" || !eng.Config.ReviewerConfigured() {
+		t.Fatalf("engine did not honor reviewer configuration: %+v", eng.Config)
+	}
 }
 
 func TestPreflightRejectsInvalidProviderOverride(t *testing.T) {
 	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	t.Setenv("DETENT_REVIEWER_PROVIDER", "")
+	t.Setenv("DETENT_REVIEWER_MODEL", "")
 	t.Chdir(t.TempDir())
 	if code := run([]string{"preflight", "--primary-provider", "bogus"}); code == 0 {
 		t.Fatalf("preflight accepted invalid provider override")
 	}
 	if code := run([]string{"preflight", "--primary-provider", "claude", "--primary-model", "bad model"}); code == 0 {
 		t.Fatalf("preflight accepted invalid model override")
+	}
+	if code := run([]string{"preflight", "--reviewer-provider", "bogus", "--reviewer-model", "m"}); code == 0 {
+		t.Fatalf("preflight accepted invalid reviewer provider override")
+	}
+	if code := run([]string{"preflight", "--reviewer-provider", "ollama"}); code == 0 {
+		t.Fatalf("preflight accepted partial reviewer configuration")
+	}
+	if code := run([]string{"preflight", "--reviewer-provider", "ollama", "--reviewer-model", "bad model"}); code == 0 {
+		t.Fatalf("preflight accepted invalid reviewer model override")
 	}
 }
 

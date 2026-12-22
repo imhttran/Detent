@@ -21,7 +21,8 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D15 | Path-filtered pre-push fast path                                                          | Accepted (implemented)                                       |
 | D16 | Skill-only GitHub Project pickup workflow (Phase 1)                                       | Accepted (implemented)                                       |
 | D17 | Bounded independent review and remediation                                                | Accepted (implemented)                                       |
-| D18 | Task approval reuse and empty-diff skip                                                   | Accepted (implemented)                                       |
+| D18 | Configurable independent review provider binding                                          | Accepted (implemented)                                       |
+| D19 | Task approval reuse and empty-diff skip                                                   | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -139,7 +140,14 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Rationale:** Bounds time, tokens, and verification cost while keeping every material defect, security issue, and acceptance gap blocking.
 - **Consequences:** `skill-review` verdict and severity rules follow this decision; a nonblocking finding is never grounds to rerun review or hold a pull request. Operators decide escalated cases.
 
-## D18: Task approval reuse and empty-diff skip
+## D18: Configurable independent review provider binding
+
+- **Context:** Fresh-context review on the same model that wrote the change still produces correlated errors. Review quality improves when review can use a different provider identity and model from implementation.
+- **Decision:** Add an optional reviewer binding (`DETENT_REVIEWER_PROVIDER`/`DETENT_REVIEWER_MODEL`, or `--reviewer-provider`/`--reviewer-model`) resolved with the existing precedence and validated at the configuration trust boundary. Both settings must be supplied together; invalid or partial settings fail validation. Lifecycle `review` tasks (including retries and follow-up reviews after remediation or replanning) dispatch through the `reviewer` profile using the existing provider identities, binary resolution, authentication, environment isolation, and read-only controls. Reviewer settings unset keep today's primary routing and label the review not independent (same-model review). Configured reviewer bindings and a configured flag persist in workflow state and are reused on resume; a review is labeled independent only when the configured reviewer binding differs from the primary binding and, when fallback is enabled, the fallback binding. Review tasks never fall back to the implementation primary or fallback provider, and no reviewer-specific fallback configuration exists. Real runs require a current passing `reviewer`-profile preflight record when reviewer settings are configured. Reviewer failures (invalid configuration, unavailable provider, timeout, invalid output, or other provider errors) fail the review task/workflow closed with an actionable error and never bypass the review gate. Task/attempt events record the actual provider, model, duration, outcome, and `review_independent` label; event-derived metrics expose reviewer attempts by origin, provider, and model plus reviewer outcomes and total duration. Mock and controlled-fault runs keep their existing origin labels.
+- **Rationale:** A separately bound reviewer identity reduces correlated model errors while reusing existing provider, preflight, isolation, retry, approval, and telemetry mechanisms without adding a new provider or telemetry subsystem.
+- **Consequences:** Configured reviewer identities require their own preflight records; preflight and resume fail closed if the reviewer profile is stale or unavailable. Workflows that started without reviewer settings keep primary routing on resume even if configuration later adds a reviewer. Reviewer independence is advisory accounting based on configured bindings, not an enforced guarantee of model independence; operators remain responsible for choosing distinct providers/models. Same-model review is labeled not independent rather than rejected, preserving existing behavior when reviewer settings are unset.
+
+## D19: Task approval reuse and empty-diff skip
 
 - **Context:** After replanning, unchanged work re-requested approval, and high-impact mutating tasks that changed nothing still prompted for an empty diff (issue #2).
 - **Decision:** Only the `task` checkpoint is relaxed; `design`, `plan`, and `release` approvals are never reused or skipped.

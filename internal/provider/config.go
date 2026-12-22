@@ -30,6 +30,8 @@ type Overrides struct {
 	PrimaryModel     string
 	FallbackProvider string
 	FallbackModel    string
+	ReviewerProvider string
+	ReviewerModel    string
 	FallbackEnabled  *bool
 	ClaudeBin        string
 	OllamaBin        string
@@ -54,6 +56,8 @@ type Config struct {
 	PrimaryModel     string
 	FallbackProvider string
 	FallbackModel    string
+	ReviewerProvider string
+	ReviewerModel    string
 	FallbackEnabled  bool
 	ClaudeBin        string
 	OllamaBin        string
@@ -162,6 +166,20 @@ func (c Config) Validate() error {
 	if err := validateModel("fallback", c.FallbackModel); err != nil {
 		return err
 	}
+	if c.ReviewerProvider != "" || c.ReviewerModel != "" {
+		if c.ReviewerProvider == "" {
+			return fmt.Errorf("reviewer provider must be set when reviewer model is set")
+		}
+		if c.ReviewerModel == "" {
+			return fmt.Errorf("reviewer model must be set when reviewer provider is set")
+		}
+		if err := ValidateProviderName(c.ReviewerProvider); err != nil {
+			return fmt.Errorf("reviewer %w", err)
+		}
+		if err := validateModel("reviewer", c.ReviewerModel); err != nil {
+			return err
+		}
+	}
 	if err := validateBinary("claude", c.ClaudeBin, c.Root, c.VarRoot); err != nil {
 		return err
 	}
@@ -171,7 +189,38 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Binding returns the provider identity and model for a role.
+// ReviewerConfigured reports whether both reviewer settings are present.
+func (c Config) ReviewerConfigured() bool {
+	return c.ReviewerProvider != "" && c.ReviewerModel != ""
+}
+
+// ReviewerIndependent reports whether reviews use a configured binding that
+// differs from the implementation primary and, when enabled, fallback bindings.
+func (c Config) ReviewerIndependent() bool {
+	c = c.WithDefaults()
+	if !c.ReviewerConfigured() {
+		return false
+	}
+	reviewer, err := c.Binding(ProfileReviewer)
+	if err != nil {
+		return false
+	}
+	primary, err := c.Binding(ProfilePrimary)
+	if err != nil || reviewer == primary {
+		return false
+	}
+	if c.FallbackEnabled {
+		fallback, err := c.Binding(ProfileFallback)
+		if err != nil || reviewer == fallback {
+			return false
+		}
+	}
+	return true
+}
+
+// Binding returns the provider identity and model for a role. When reviewer
+// settings are unset, the reviewer profile keeps today's routing by resolving
+// to the primary binding.
 func (c Config) Binding(profile string) (RoleBinding, error) {
 	c = c.WithDefaults()
 	var binding RoleBinding
@@ -180,6 +229,12 @@ func (c Config) Binding(profile string) (RoleBinding, error) {
 		binding = RoleBinding{Provider: c.PrimaryProvider, Model: c.PrimaryModel}
 	case ProfileFallback:
 		binding = RoleBinding{Provider: c.FallbackProvider, Model: c.FallbackModel}
+	case ProfileReviewer:
+		if c.ReviewerProvider == "" && c.ReviewerModel == "" {
+			binding = RoleBinding{Provider: c.PrimaryProvider, Model: c.PrimaryModel}
+		} else {
+			binding = RoleBinding{Provider: c.ReviewerProvider, Model: c.ReviewerModel}
+		}
 	default:
 		return RoleBinding{}, fmt.Errorf("provider: unknown profile %q", profile)
 	}
@@ -276,6 +331,8 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 	primaryModelSetting := resolveSetting("DETENT_PRIMARY_MODEL", opts.Overrides.PrimaryModel, dotenv, "")
 	fallbackProviderSetting := resolveSetting("DETENT_FALLBACK_PROVIDER", opts.Overrides.FallbackProvider, dotenv, "")
 	fallbackModelSetting := resolveSetting("DETENT_FALLBACK_MODEL", opts.Overrides.FallbackModel, dotenv, "")
+	reviewerProviderSetting := resolveSetting("DETENT_REVIEWER_PROVIDER", opts.Overrides.ReviewerProvider, dotenv, "")
+	reviewerModelSetting := resolveSetting("DETENT_REVIEWER_MODEL", opts.Overrides.ReviewerModel, dotenv, "")
 	claudeBinSetting := resolveSetting("DETENT_CLAUDE_BIN", opts.Overrides.ClaudeBin, dotenv, "")
 	ollamaBinSetting := resolveSetting("DETENT_OLLAMA_BIN", opts.Overrides.OllamaBin, dotenv, "")
 	timeoutSetting := resolveSetting("DETENT_TASK_TIMEOUT", durationOverride(opts.Overrides.Timeout), dotenv, "")
@@ -292,6 +349,7 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 	for _, setting := range []resolvedSetting{
 		primaryProviderSetting, primaryModelSetting,
 		fallbackProviderSetting, fallbackModelSetting,
+		reviewerProviderSetting, reviewerModelSetting,
 		claudeBinSetting, ollamaBinSetting,
 		timeoutSetting, maxTurnsSetting, fallbackEnabledSetting,
 	} {
@@ -354,6 +412,8 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		PrimaryModel:     primaryModelSetting.value,
 		FallbackProvider: fallbackProviderSetting.value,
 		FallbackModel:    fallbackModelSetting.value,
+		ReviewerProvider: reviewerProviderSetting.value,
+		ReviewerModel:    reviewerModelSetting.value,
 		FallbackEnabled:  fallbackEnabled,
 		ClaudeBin:        claudeBinSetting.value,
 		OllamaBin:        ollamaBinSetting.value,

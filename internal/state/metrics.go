@@ -10,35 +10,41 @@ import (
 )
 
 type Metrics struct {
-	Workflows                int               `json:"workflows"`
-	TerminalWorkflows        int               `json:"terminal_workflows"`
-	CompletedWorkflows       int               `json:"completed_workflows"`
-	FailedWorkflows          int               `json:"failed_workflows"`
-	SuccessRate              *float64          `json:"success_rate"`
-	TasksCompleted           int               `json:"tasks_completed"`
-	TasksFailed              int               `json:"tasks_failed"`
-	TaskSuccessRate          *float64          `json:"task_success_rate"`
-	RetryWorkflows           int               `json:"retry_workflows"`
-	RetryEvents              int               `json:"retry_events"`
-	RetryFrequency           *float64          `json:"retry_frequency"`
-	FallbackWorkflows        int               `json:"fallback_workflows"`
-	FallbackEvents           int               `json:"fallback_events"`
-	FallbackFrequency        *float64          `json:"fallback_frequency"`
-	RollbackWorkflows        int               `json:"rollback_workflows"`
-	RollbackEvents           int               `json:"rollback_events"`
-	RollbackFrequency        *float64          `json:"rollback_frequency"`
-	MTTRSeconds              *float64          `json:"mttr_seconds"`
-	RecoveredCount           int               `json:"recovered_count"`
-	UnrecoveredRecoveries    int               `json:"unrecovered_recoveries"`
-	EndToEndLatencySeconds   *float64          `json:"end_to_end_latency_seconds"`
-	TaskAttempts             int               `json:"task_attempts"`
-	AttemptsByOrigin         map[string]int    `json:"attempts_by_origin"`
-	AttemptsByProvider       map[string]int    `json:"attempts_by_provider"`
-	AttemptsByModel          map[string]int    `json:"attempts_by_model"`
-	WorkflowsByOrigin        map[string]int    `json:"workflows_by_origin"`
-	ControlledFaultWorkflows int               `json:"controlled_fault_workflows"`
-	InfrastructureFailures   int               `json:"infrastructure_failures"`
-	WorkflowDetails          []WorkflowSummary `json:"workflow_details,omitempty"`
+	Workflows                  int               `json:"workflows"`
+	TerminalWorkflows          int               `json:"terminal_workflows"`
+	CompletedWorkflows         int               `json:"completed_workflows"`
+	FailedWorkflows            int               `json:"failed_workflows"`
+	SuccessRate                *float64          `json:"success_rate"`
+	TasksCompleted             int               `json:"tasks_completed"`
+	TasksFailed                int               `json:"tasks_failed"`
+	TaskSuccessRate            *float64          `json:"task_success_rate"`
+	RetryWorkflows             int               `json:"retry_workflows"`
+	RetryEvents                int               `json:"retry_events"`
+	RetryFrequency             *float64          `json:"retry_frequency"`
+	FallbackWorkflows          int               `json:"fallback_workflows"`
+	FallbackEvents             int               `json:"fallback_events"`
+	FallbackFrequency          *float64          `json:"fallback_frequency"`
+	RollbackWorkflows          int               `json:"rollback_workflows"`
+	RollbackEvents             int               `json:"rollback_events"`
+	RollbackFrequency          *float64          `json:"rollback_frequency"`
+	MTTRSeconds                *float64          `json:"mttr_seconds"`
+	RecoveredCount             int               `json:"recovered_count"`
+	UnrecoveredRecoveries      int               `json:"unrecovered_recoveries"`
+	EndToEndLatencySeconds     *float64          `json:"end_to_end_latency_seconds"`
+	TaskAttempts               int               `json:"task_attempts"`
+	AttemptsByOrigin           map[string]int    `json:"attempts_by_origin"`
+	AttemptsByProvider         map[string]int    `json:"attempts_by_provider"`
+	AttemptsByModel            map[string]int    `json:"attempts_by_model"`
+	ReviewerAttempts           int               `json:"reviewer_attempts"`
+	ReviewerAttemptsByOrigin   map[string]int    `json:"reviewer_attempts_by_origin"`
+	ReviewerAttemptsByProvider map[string]int    `json:"reviewer_attempts_by_provider"`
+	ReviewerAttemptsByModel    map[string]int    `json:"reviewer_attempts_by_model"`
+	ReviewerOutcomes           map[string]int    `json:"reviewer_outcomes"`
+	ReviewerDurationMS         int64             `json:"reviewer_duration_ms"`
+	WorkflowsByOrigin          map[string]int    `json:"workflows_by_origin"`
+	ControlledFaultWorkflows   int               `json:"controlled_fault_workflows"`
+	InfrastructureFailures     int               `json:"infrastructure_failures"`
+	WorkflowDetails            []WorkflowSummary `json:"workflow_details,omitempty"`
 }
 
 type WorkflowSummary struct {
@@ -81,6 +87,13 @@ type workflowAccum struct {
 	origins      map[string]int
 	providers    map[string]int
 	models       map[string]int
+	reviews      map[string]bool
+	revAttempts  int
+	revOrigins   map[string]int
+	revProviders map[string]int
+	revModels    map[string]int
+	revOutcomes  map[string]int
+	revDuration  int64
 	hasFault     bool
 	infra        bool
 	recoveries   map[string]*recoveryRecord
@@ -145,6 +158,11 @@ func ComputeMetrics(events []Event) Metrics {
 			origins:      map[string]int{},
 			providers:    map[string]int{},
 			models:       map[string]int{},
+			reviews:      map[string]bool{},
+			revOrigins:   map[string]int{},
+			revProviders: map[string]int{},
+			revModels:    map[string]int{},
+			revOutcomes:  map[string]int{},
 			recoveries:   map[string]*recoveryRecord{},
 			taskOutcome:  map[string]string{},
 			attemptsSeen: map[string]bool{},
@@ -204,10 +222,37 @@ func ComputeMetrics(events []Event) Metrics {
 				if m, ok := e.Detail["model"].(string); ok && m != "" {
 					a.models[m]++
 				}
+				if skill, ok := e.Detail["skill"].(string); ok {
+					if skill != "review" {
+						delete(a.reviews, e.Task)
+					} else {
+						a.reviews[e.Task] = true
+						a.revAttempts++
+						if e.Origin != "" {
+							a.revOrigins[e.Origin]++
+						}
+						if p, ok := e.Detail["provider"].(string); ok && p != "" {
+							a.revProviders[p]++
+						}
+						if m, ok := e.Detail["model"].(string); ok && m != "" {
+							a.revModels[m]++
+						}
+					}
+				}
 			}
 		case EventTaskCompleted:
 			if e.Task != "" {
 				a.taskOutcome[e.Task] = "completed"
+			}
+			if a.reviews[e.Task] || isReviewEvent(e) {
+				outcome := e.Outcome
+				if outcome == "" {
+					outcome = detailString(e, "result_status")
+				}
+				if outcome != "" {
+					a.revOutcomes[outcome]++
+				}
+				a.revDuration += eventDurationMS(e)
 			}
 		case EventTaskFailed:
 			if e.Task != "" {
@@ -216,8 +261,19 @@ func ComputeMetrics(events []Event) Metrics {
 			if e.Outcome == "infrastructure" {
 				a.infra = true
 			}
+			if a.reviews[e.Task] || isReviewEvent(e) {
+				outcome := e.Outcome
+				if outcome == "" {
+					outcome = "failed"
+				}
+				a.revOutcomes[outcome]++
+				a.revDuration += eventDurationMS(e)
+			}
 		case EventRetry:
 			a.retries++
+			if a.reviews[e.Task] || isReviewEvent(e) {
+				a.revDuration += eventDurationMS(e)
+			}
 		case EventFallback:
 			a.fallbacks++
 		case EventRollback:
@@ -253,11 +309,15 @@ func ComputeMetrics(events []Event) Metrics {
 	}
 
 	m := Metrics{
-		Workflows:          len(order),
-		AttemptsByOrigin:   map[string]int{},
-		AttemptsByProvider: map[string]int{},
-		AttemptsByModel:    map[string]int{},
-		WorkflowsByOrigin:  map[string]int{},
+		Workflows:                  len(order),
+		AttemptsByOrigin:           map[string]int{},
+		AttemptsByProvider:         map[string]int{},
+		AttemptsByModel:            map[string]int{},
+		ReviewerAttemptsByOrigin:   map[string]int{},
+		ReviewerAttemptsByProvider: map[string]int{},
+		ReviewerAttemptsByModel:    map[string]int{},
+		ReviewerOutcomes:           map[string]int{},
+		WorkflowsByOrigin:          map[string]int{},
 	}
 	var mttrSum float64
 	var e2eSum float64
@@ -326,6 +386,20 @@ func ComputeMetrics(events []Event) Metrics {
 		for modelName, n := range a.models {
 			m.AttemptsByModel[modelName] += n
 		}
+		m.ReviewerAttempts += a.revAttempts
+		m.ReviewerDurationMS += a.revDuration
+		for origin, n := range a.revOrigins {
+			m.ReviewerAttemptsByOrigin[origin] += n
+		}
+		for providerName, n := range a.revProviders {
+			m.ReviewerAttemptsByProvider[providerName] += n
+		}
+		for modelName, n := range a.revModels {
+			m.ReviewerAttemptsByModel[modelName] += n
+		}
+		for outcome, n := range a.revOutcomes {
+			m.ReviewerOutcomes[outcome] += n
+		}
 		if a.origin != "" {
 			m.WorkflowsByOrigin[a.origin]++
 		}
@@ -362,6 +436,48 @@ func ComputeMetrics(events []Event) Metrics {
 		m.EndToEndLatencySeconds = &v
 	}
 	return m
+}
+
+func jsonNumberDetail(e Event, key string) int64 {
+	if e.Detail == nil {
+		return 0
+	}
+	switch v := e.Detail[key].(type) {
+	case float64:
+		return int64(v)
+	case int:
+		return int64(v)
+	case int64:
+		return v
+	case jsonNumber:
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+func eventDurationMS(e Event) int64 {
+	return jsonNumberDetail(e, "duration_ms")
+}
+
+func detailString(e Event, key string) string {
+	if e.Detail == nil {
+		return ""
+	}
+	s, _ := e.Detail[key].(string)
+	return s
+}
+
+func isReviewEvent(e Event) bool {
+	if e.Detail == nil {
+		return false
+	}
+	if skill, ok := e.Detail["skill"].(string); ok && skill == "review" {
+		return true
+	}
+	_, ok := e.Detail["review_independent"]
+	return ok
 }
 
 // ScanWorkflowEvents reads every workflow's events.jsonl under varRoot.

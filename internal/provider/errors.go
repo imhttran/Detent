@@ -5,6 +5,7 @@ import "fmt"
 const (
 	ProfilePrimary  = "primary"
 	ProfileFallback = "fallback"
+	ProfileReviewer = "reviewer"
 
 	ErrTimeout       = "timeout"
 	ErrUnavailable   = "unavailable"

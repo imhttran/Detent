@@ -22,9 +22,13 @@ Simplified the workflow engine (issue #9) without changing behavior: split the 2
 
 Added optional descriptive workflow names alongside immutable unique IDs. `run --name` validates a trimmed UTF-8 display label of at most 80 characters with no control, formatting, line, or paragraph separator characters; blank names are rejected and duplicates are allowed. Names are persisted in `state.json`, exposed by `detent list` and `detent status`, recorded on the `workflow_started` event for `detent metrics`, and accepted as `<workflow-id|name>` references (exact ID first, then a unique exact name; ambiguous names fail with matching IDs). Identity, workspace, artifact, and state paths remain ID-based, and legacy records without a name remain readable and resolvable by ID.
 
+## 1c. Configurable independent review provider (issue #51)
+
+Added an optional reviewer provider/model binding (`DETENT_REVIEWER_PROVIDER`/`DETENT_REVIEWER_MODEL`, `--reviewer-provider`/`--reviewer-model`) resolved with the existing configuration precedence and validated before use. Lifecycle `review` tasks (including retries and post-remediation follow-up reviews) dispatch through the `reviewer` profile using existing provider identities, binary resolution, authentication, environment isolation, and read-only gates; unset reviewer settings keep primary routing and label the review not independent. Configured reviewer bindings persist in workflow state for resume, require their own passing `reviewer`-profile preflight record for real runs, and never fall back to the implementation primary or fallback provider. Task/attempt events and event-derived metrics record reviewer provider, model, duration, outcome, and independence.
+
 ## 2. Current verification gates
 
-- `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, `go test ./...`, `go test -race ./...`, coverage, and build verification.
+- `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass for tests, race detection, and coverage, and build verification.
 - `make install-hooks`: repository-local `core.hooksPath=.githooks`.
 - `make install-skills`: idempotent relative skill symlink installation.
 - `make smoke`: opt-in read-only real-provider smoke test; consumes provider quota and is never run automatically.
