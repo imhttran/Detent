@@ -118,7 +118,7 @@ Preview mode never claims. Resume mode validates an existing active claim instea
 Classify every failure:
 
 - **Transient:** GitHub API or network errors, rate limits, 5xx responses, temporary push or CI service errors. Retry with bounded backoff, for example at most three attempts, honoring rate-limit and retry-after responses. Never retry indefinitely.
-- **Implementation:** test, build, lint, or verification failures, invalid edits, or review findings. Fix the root cause and retry within a bounded budget (default two attempts for implementation failures; never silently raise it). Never bypass checks to make a failure disappear.
+- **Implementation:** test, build, lint, or verification failures, invalid edits, or blocking review findings (D17; remediation cycles are capped by D17). Nonblocking review findings are not implementation failures: record them and do not remediate or retry for them. Fix the root cause and retry within a bounded budget (default two attempts for implementation failures; never silently raise it). Never bypass checks to make a failure disappear.
 - **Genuine blocker:** missing or insufficient authentication or permissions, ambiguous project metadata or ownership, unavailable dependency, governance or security or scope decision, branch-protection or merge restriction, conflicting worktree or branch, incomplete paginated results, or a repeated deterministic failure after bounded attempts.
 
 When a claimed issue fails or is blocked:
