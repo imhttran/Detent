@@ -102,7 +102,7 @@ Preview mode never claims. Resume mode validates an existing active claim instea
 - Run targeted tests first, then the complete gates for the final tree. Do not use `--no-verify` or bypass hooks, CI, or sandbox restrictions.
 - If a check fails, fix the root cause and rerun within bounded retries (see **Handle failures**). Never bypass a failed check or report a check as passed unless it actually ran and passed. Label mock and controlled runs honestly.
 - Record exact commands, results, and the commit SHA tested. Results for an older head do not count after a new commit.
-- Independent review and remediation follow D17 in `docs/DECISIONS.md`: one full review of the initial implementation, remediate only blocking findings, follow-up reviews limited to the remediation, at most two automatic remediation cycles before escalating, and no repeat review of an unchanged commit. Record nonblocking findings in the pull request and open follow-up issues where useful; they do not require remediation. Never weaken verification gates to end a review loop.
+- Independent review and remediation follow D17 in `docs/DECISIONS.md`; do not restate its rules here. Never weaken verification gates to end a review loop, and record nonblocking findings in the pull request.
 
 ## Submit
 

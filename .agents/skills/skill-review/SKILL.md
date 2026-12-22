@@ -73,7 +73,7 @@ Severity definitions:
 - **P2:** Maintainability, efficiency, or completeness issue.
 - **P3:** Minor clarity or consistency issue.
 
-Blocking status follows D17 in `docs/DECISIONS.md`: P0 and P1 block; P2 blocks only with recorded evidence of material impact on correctness, security, reliability, or acceptance criteria; P3 does not block unless evidence establishes material impact. State each finding's blocking status. If no confirmed findings exist, state `No findings.`
+Blocking status follows D17 in `docs/DECISIONS.md`; state each finding's blocking status and the evidence for it. If no confirmed findings exist, state `No findings.`
 
 ## Verdict and report
 
@@ -88,10 +88,10 @@ Return a concise Markdown report containing:
 Verdict:
 
 - `PASS`: No unresolved findings.
-- `PASS_WITH_FINDINGS`: No blocking findings remain; this satisfies the review gate. Only nonblocking findings remain.
-- `FAIL`: One or more unresolved blocking findings remain.
+- `PASS_WITH_FINDINGS`: No blocking findings remain per D17; only nonblocking findings remain.
+- `FAIL`: One or more unresolved blocking findings remain per D17.
 
-Blocking findings prevent a passing verdict. If the review cannot be completed because the target is unreadable or required evidence is unavailable, stop without issuing a verdict and report the blocking limitation; never substitute `PASS`.
+If the review cannot be completed because the target is unreadable or required evidence is unavailable, stop without issuing a verdict and report the blocking limitation; never substitute `PASS`.
 
 ## Independence and operating rules
 
