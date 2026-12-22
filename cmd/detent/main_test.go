@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,5 +151,212 @@ func TestApproveAndRejectCommands(t *testing.T) {
 	}
 	if len(rejected.Approvals) != 1 || rejected.Approvals[0].Decision != state.DecisionRejected || rejected.Approvals[0].Feedback != "needs detail" {
 		t.Fatalf("unexpected rejection approvals: %+v", rejected.Approvals)
+	}
+}
+
+func TestListStatusMetricsExposeWorkflowNames(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	varRoot := filepath.Join(root, "var")
+
+	seedPendingDesign(t, root, "wf-legacy")
+	uniqueStore, uniqueState := seedPendingDesign(t, root, "wf-unique")
+	uniqueState.Name = "Release 🚀 / café"
+	if err := uniqueStore.Save(uniqueState); err != nil {
+		t.Fatal(err)
+	}
+	dupAStore, dupA := seedPendingDesign(t, root, "wf-dup-a")
+	dupA.Name = "Duplicate name"
+	if err := dupAStore.Save(dupA); err != nil {
+		t.Fatal(err)
+	}
+	dupBStore, dupB := seedPendingDesign(t, root, "wf-dup-b")
+	dupB.Name = "Duplicate name"
+	if err := dupBStore.Save(dupB); err != nil {
+		t.Fatal(err)
+	}
+	appendStartEvent(t, varRoot, "wf-unique", "Release 🚀 / café")
+	appendStartEvent(t, varRoot, "wf-legacy", "")
+
+	out, errOut, code := captureOutput(t, func() int { return run([]string{"list"}) })
+	if code != 0 {
+		t.Fatalf("list exit code = %d stderr=%s", code, errOut)
+	}
+	var infos []state.WorkflowInfo
+	if err := json.Unmarshal([]byte(out), &infos); err != nil {
+		t.Fatalf("list output is not JSON: %v: %s", err, out)
+	}
+	if len(infos) != 4 {
+		t.Fatalf("list returned %d workflows, want 4: %s", len(infos), out)
+	}
+	byID := map[string]state.WorkflowInfo{}
+	for _, info := range infos {
+		byID[info.ID] = info
+	}
+	if byID["wf-legacy"].Name != "" || byID["wf-unique"].Name != "Release 🚀 / café" || byID["wf-dup-a"].Name != "Duplicate name" || byID["wf-dup-b"].Name != "Duplicate name" {
+		t.Fatalf("list names = %+v", byID)
+	}
+
+	statusOut, statusErr, code := captureOutput(t, func() int {
+		return run([]string{"status", "Release 🚀 / café"})
+	})
+	if code != 0 {
+		t.Fatalf("status by name exit code = %d stderr=%s", code, statusErr)
+	}
+	var statusByName state.State
+	if err := json.Unmarshal([]byte(statusOut), &statusByName); err != nil {
+		t.Fatalf("status output is not JSON: %v: %s", err, statusOut)
+	}
+	if statusByName.ID != "wf-unique" || statusByName.Name != "Release 🚀 / café" {
+		t.Fatalf("status by name = id %q name %q", statusByName.ID, statusByName.Name)
+	}
+	statusByIDOut, _, code := captureOutput(t, func() int { return run([]string{"status", "wf-unique"}) })
+	if code != 0 {
+		t.Fatalf("status by id exit code = %d", code)
+	}
+	var statusByID state.State
+	if err := json.Unmarshal([]byte(statusByIDOut), &statusByID); err != nil {
+		t.Fatalf("status by id output is not JSON: %v: %s", err, statusByIDOut)
+	}
+	if statusByID.ID != statusByName.ID || statusByID.Name != statusByName.Name {
+		t.Fatalf("status by id = id %q name %q", statusByID.ID, statusByID.Name)
+	}
+
+	_, ambiguousErr, code := captureOutput(t, func() int { return run([]string{"status", "Duplicate name"}) })
+	if code == 0 || !strings.Contains(ambiguousErr, "ambiguous") {
+		t.Fatalf("ambiguous status exit code = %d stderr=%s, want ambiguity error", code, ambiguousErr)
+	}
+
+	metricsOut, metricsErr, code := captureOutput(t, func() int { return run([]string{"metrics"}) })
+	if code != 0 {
+		t.Fatalf("metrics exit code = %d stderr=%s", code, metricsErr)
+	}
+	var m state.Metrics
+	if err := json.Unmarshal([]byte(metricsOut), &m); err != nil {
+		t.Fatalf("metrics output is not JSON: %v: %s", err, metricsOut)
+	}
+	names := map[string]string{}
+	for _, ws := range m.WorkflowDetails {
+		names[ws.ID] = ws.Name
+	}
+	if names["wf-unique"] != "Release 🚀 / café" || names["wf-legacy"] != "" {
+		t.Fatalf("metrics workflow names = %+v", names)
+	}
+
+	_, resumeErr, code := captureOutput(t, func() int { return run([]string{"resume", "Duplicate name"}) })
+	if code == 0 || !strings.Contains(resumeErr, "ambiguous") {
+		t.Fatalf("ambiguous resume exit code = %d stderr=%s, want ambiguity error", code, resumeErr)
+	}
+	_, applyErr, code := captureOutput(t, func() int { return run([]string{"apply", "Duplicate name"}) })
+	if code == 0 || !strings.Contains(applyErr, "ambiguous") {
+		t.Fatalf("ambiguous apply exit code = %d stderr=%s, want ambiguity error", code, applyErr)
+	}
+	if _, _, code := captureOutput(t, func() int { return run([]string{"list", "extra"}) }); code != 2 {
+		t.Fatalf("list with argument exit code = %d, want 2", code)
+	}
+}
+
+func TestApproveByNameResolvesUniqueWorkflow(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	store, st := seedPendingDesign(t, root, "wf-approve-by-name")
+	st.Name = "Design review"
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, code := captureOutput(t, func() int {
+		return run([]string{"approve", "Design review", "--kind", "design", "--revision", "1", "--subject-hash", "subject-hash-1", "--token", "token-123"})
+	})
+	if code != 0 {
+		t.Fatalf("approve by name exit code = %d stderr=%s", code, errOut)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Approvals) != 1 || loaded.Approvals[0].Decision != state.DecisionApproved {
+		t.Fatalf("approval by name not recorded: %+v", loaded.Approvals)
+	}
+}
+
+func TestRunRejectsInvalidNameBeforeLoadingConfig(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	for _, name := range []string{"   ", "line\nbreak", "bidi\u202eoverride"} {
+		_, errOut, code := captureOutput(t, func() int {
+			return run([]string{"run", "--request", "x", "--name", name, "--provider", "mock", "--mock-script", "unused"})
+		})
+		if code != 2 {
+			t.Fatalf("run with invalid name %q exit code = %d stderr=%s, want 2", name, code, errOut)
+		}
+		if !strings.Contains(errOut, "workflow name") {
+			t.Fatalf("run with invalid name %q stderr = %q, want workflow name error", name, errOut)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "var", "workflows")); !os.IsNotExist(err) {
+		t.Fatalf("invalid run name created workflow state: %v", err)
+	}
+}
+
+func captureOutput(t *testing.T, fn func() int) (stdout, stderr string, code int) {
+	t.Helper()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outR.Close()
+		outW.Close()
+		t.Fatal(err)
+	}
+	origOut, origErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = outW, errW
+	defer func() {
+		os.Stdout, os.Stderr = origOut, origErr
+	}()
+	code = fn()
+	os.Stdout, os.Stderr = origOut, origErr
+	if err := outW.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := errW.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(outR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errData, err := io.ReadAll(errR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR.Close()
+	errR.Close()
+	return string(out), string(errData), code
+}
+
+func appendStartEvent(t *testing.T, varRoot, id, name string) {
+	t.Helper()
+	ev, err := state.OpenEvents(state.NewStore(varRoot, id).EventsPath(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ev.Close()
+	detail := map[string]any{"provider": "mock", "plan_revision": 1}
+	if name != "" {
+		detail["name"] = name
+	}
+	if _, err := ev.Append(state.Event{
+		Workflow: id,
+		Type:     state.EventWorkflowStarted,
+		Outcome:  "started",
+		Origin:   state.OriginMock,
+		Detail:   detail,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

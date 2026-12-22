@@ -10,7 +10,7 @@ Deterministic Go code owns scheduling, state transitions, approvals, budgets, po
 
 | Area                                                                                                                                       | Status                 | Current state                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| CLI and workflow engine                                                                                                                    | Implemented            | Single Go standard-library executable `detent` (`preflight`, `run`, `resume`, `approve`, `reject`, `apply`, `status`, `metrics`). No HTTP/REST API, daemon, or plugin system.                                                                                                                                                                                                   |
+| CLI and workflow engine                                                                                                                    | Implemented            | Single Go standard-library executable `detent` (`preflight`, `run`, `resume`, `approve`, `reject`, `apply`, `list`, `status`, `metrics`). No HTTP/REST API, daemon, or plugin system.                                                                                                                                                                                           |
 | Lifecycle and task graph                                                                                                                   | Implemented            | Seed stages (`requirements`, optional `impact`, `architecture`, `planning`), strict plan validation, dependency-ready scheduling, required lifecycle coverage, release join.                                                                                                                                                                                                    |
 | Parallel execution                                                                                                                         | Implemented            | Up to two dependency-ready read-only tasks execute concurrently per batch; mutating tasks run exclusively; joins use explicit dependencies. Limit is fixed in code, not configurable.                                                                                                                                                                                           |
 | Providers                                                                                                                                  | Implemented            | One-shot Claude Code `-p` harness with role-configurable provider identity: default primary Ollama-hosted Claude (DeepSeek `deepseek-v4.1-flash:1214-cloud`), default fallback native Claude Code (`sonnet`); either identity can fill either role. Deterministic mock included. Preflight is fail-closed. Real runs require local CLIs and macOS for the verification sandbox. |
@@ -21,7 +21,7 @@ Deterministic Go code owns scheduling, state transitions, approvals, budgets, po
 | Stop, resume, recovery                                                                                                                     | Implemented            | Process-group cancellation, graceful stop budget restore, dirty-workspace recovery, failed-workflow resume with remaining budget for eligible tasks; non-recoverable policy/security/limit/infrastructure failures refuse reopen. Single-writer; no distributed locking.                                                                                                        |
 | Replanning                                                                                                                                 | Implemented            | Review `CHANGES_REQUIRED` or changed upstream digest triggers a bounded replan (max two plan revisions); all plan tasks rerun.                                                                                                                                                                                                                                                  |
 | Policy and verification                                                                                                                    | Implemented            | Write-scope, authorized-scope, protected-path, secret scan, read-only integrity, source fingerprint, sandboxed formatting and configured verification, release evidence. Verification sandbox is macOS-only.                                                                                                                                                                    |
-| State, audit, metrics                                                                                                                      | Implemented            | Atomic local `state.json`, append-only `events.jsonl`, hashed artifacts, redacted provider outputs, `status`, event-derived `metrics`. No reporting UI/export.                                                                                                                                                                                                                  |
+| State, audit, metrics                                                                                                                      | Implemented            | Atomic local `state.json`, append-only `events.jsonl`, hashed artifacts, redacted provider outputs, optional immutable-ID display names, `list`, `status`, event-derived `metrics`. No reporting UI/export.                                                                                                                                                                     |
 | Skills                                                                                                                                     | Implemented            | Eight canonical lifecycle skills plus the manually invoked operator skills `skill-review` (read-only review utility) and `project-pickup` (GitHub Project issue workflow) in `.agents/skills/`, relative Claude Code symlinks in `.claude/skills/`, `AGENTS.md` canonical, `CLAUDE.md` imports it. EGM remains external and optional.                                           |
 | Standalone packaging                                                                                                                       | Implemented            | Extracted Go module `github.com/imhttran/Detent`, executable `detent`, standalone Makefile/CI/hooks/skills/docs, example target repository, mock end-to-end test.                                                                                                                                                                                                               |
 | HTTP API / web UI                                                                                                                          | Planned / out of scope | No HTTP interface, dashboard, database, queue, RBAC/SSO, or external services.                                                                                                                                                                                                                                                                                                  |
@@ -218,29 +218,31 @@ make smoke
 ```text
 detent preflight [--primary-provider claude|ollama] [--primary-model <model>] \
   [--fallback-provider claude|ollama] [--fallback-model <model>] [--fallback-enabled <true|false>]
-detent run --request <text|@file> [--provider claude|mock] [--mock-script <file>] \
+detent run --request <text|@file> [--name <name>] [--provider claude|mock] [--mock-script <file>] \
   [--primary-provider claude|ollama] [--primary-model <model>] \
   [--fallback-provider claude|ollama] [--fallback-model <model>] [--fallback-enabled <true|false>] \
   [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
-detent resume <workflow-id>
-detent approve <workflow-id> --kind <design|plan|task|release> \
+detent list
+detent resume <workflow-id|name>
+detent approve <workflow-id|name> --kind <design|plan|task|release> \
   --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
-detent reject <workflow-id> --kind <design|plan|task|release> \
+detent reject <workflow-id|name> --kind <design|plan|task|release> \
   --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
-detent apply <workflow-id>
-detent status <workflow-id>
+detent apply <workflow-id|name>
+detent status <workflow-id|name>
 detent metrics
 ```
 
 Exit codes: `0` for success, awaiting-human, or safe stop; `1` for an operational failure; `2` for usage or unknown-command/flag errors.
 
 - `--provider` selects the execution adapter: `claude` (the real Claude Code `-p` harness; primary/fallback identities come from provider configuration) or `mock`. The deterministic mock provider is selected with `--provider mock --mock-script <file>`.
+- `--name` attaches an optional human-readable display label to a workflow without changing its immutable unique ID or any `var/` path. Names are trimmed, must be valid UTF-8, at most 80 characters, and free of control, formatting, line, and paragraph separator characters; blank names are rejected. Duplicate names are allowed. Commands accepting `<workflow-id|name>` match an exact ID first and otherwise require a unique exact name; an ambiguous name fails and lists the matching IDs. Legacy workflows without a name load and resolve by ID as before.
 
 - `run` initializes a workflow under `var/workflows/<id>/`, creates an isolated workspace copy under `var/workspaces/<id>/` (Git directory at `var/workspaces/<id>.git/`), warms and baselines the configured verification commands, then runs the seed stages and validated task graph.
 - `resume` continues a stopped, failed-with-budget, or human-pending workflow, consuming recorded approvals noninteractively until the next checkpoint.
 - `approve`/`reject` record an explicit operator decision using the pending checkpoint's token and do not advance the workflow; `resume` consumes it. `reject` requires `--feedback`.
 - `apply` applies the release-approved baseline-to-HEAD diff to the target repository with `git apply`; it never commits or stages.
-- `status` and `metrics` are read-only JSON output.
+- `list` prints persisted workflows as JSON in deterministic creation order with ID, optional name, status, plan revision, and timestamps. `status` and `metrics` are read-only JSON output; `metrics` includes the optional name in each workflow summary when recorded at workflow start.
 
 Runtime state layout:
 
@@ -309,20 +311,22 @@ git init -b main && git add -A && git commit -m baseline
 
 # Mock provider; injects one controlled verification fault to exercise rollback + retry.
 "$DETENT_HOME/bin/detent" run \
+  --name "example-readme-update" \
   --provider mock --mock-script "$DETENT_HOME/examples/mock-script.json" \
   --request "Update the example README and record a change note." \
   --inject-fault implementation:1:verify_fail
 
-# Inspect the pending design checkpoint and its operator token.
-"$DETENT_HOME/bin/detent" status <workflow-id>
+# Inspect the pending design checkpoint and its operator token (use the ID or its unique name).
+"$DETENT_HOME/bin/detent" list
+"$DETENT_HOME/bin/detent" status <workflow-id|name>
 
 # After explicit owner approval:
-"$DETENT_HOME/bin/detent" approve <workflow-id> --kind design --revision 1 \
+"$DETENT_HOME/bin/detent" approve <workflow-id|name> --kind design --revision 1 \
   --subject-hash <hash> --task architecture --token <token>
-"$DETENT_HOME/bin/detent" resume <workflow-id>
+"$DETENT_HOME/bin/detent" resume <workflow-id|name>
 
 # Repeat approve + resume for the plan and release checkpoints, then:
-"$DETENT_HOME/bin/detent" apply <workflow-id>
+"$DETENT_HOME/bin/detent" apply <workflow-id|name>
 "$DETENT_HOME/bin/detent" metrics
 ```
 
@@ -336,7 +340,7 @@ It verifies workflow initialization, skill discovery, dependency validation, par
 
 ## Metrics and reporting
 
-`detent metrics` computes metrics solely from all `var/workflows/*/events.jsonl` files and prints JSON: workflow counts and success rate, task outcomes, retry/fallback/rollback frequencies, recovery MTTR/counts, end-to-end latency, task attempts by origin/provider/model, controlled-fault and infrastructure-failure counts, and per-workflow details. Origin values separate `REAL_PROVIDER`, `MOCK`, and `CONTROLLED_FAULT`.
+`detent metrics` computes metrics solely from all `var/workflows/*/events.jsonl` files and prints JSON: workflow counts and success rate, task outcomes, retry/fallback/rollback frequencies, recovery MTTR/counts, end-to-end latency, task attempts by origin/provider/model, controlled-fault and infrastructure-failure counts, and per-workflow details (including the optional workflow name recorded on the start event). Origin values separate `REAL_PROVIDER`, `MOCK`, and `CONTROLLED_FAULT`.
 
 Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-256 digests and sizes; reads reject path escapes and digest mismatches. Provider stdout/stderr is stored after redaction. State and event history provide local audit and traceability, not WORM storage, RBAC, or distributed immutability. Reporting UI/export is not implemented; see deferred metrics enhancements in [docs/PLAN.md](docs/PLAN.md).
 

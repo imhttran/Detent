@@ -94,7 +94,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 ## D12: Deferred enhancements
 
-- **Decision:** Configurable approval policies, quota-aware fallback, selective replanning, human-readable workflow names, GitHub Issues/PR integration, improved one-shot execution, noninteractive clarification, workflow visualization, advanced metrics/provider comparison, cross-platform sandboxing, HTTP API/dashboard, distributed execution, and adaptive model routing are deferred roadmap items and are not implemented by the standalone migration.
+- **Decision:** Configurable approval policies, quota-aware fallback, selective replanning, GitHub Issues/PR integration, improved one-shot execution, noninteractive clarification, workflow visualization, advanced metrics/provider comparison, cross-platform sandboxing, HTTP API/dashboard, distributed execution, and adaptive model routing are deferred roadmap items and are not implemented by the standalone migration. Human-readable workflow names were later implemented in issue #10 (see PRD FR-8 and PLAN section 1b).
 - **Consequences:** They require explicit authorization and design decisions before implementation; backlog management is handled separately.
 
 ## D13: Workspace hardening against target and agent content

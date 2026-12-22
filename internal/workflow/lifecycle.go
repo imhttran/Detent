@@ -28,6 +28,7 @@ func (e *WorkflowFailedError) Error() string {
 
 type RunOptions struct {
 	Request    string
+	Name       string
 	Provider   string
 	MockScript string
 	Faults     []state.FaultSpec
@@ -177,6 +178,10 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 			return nil, err
 		}
 	}
+	name, err := state.NormalizeWorkflowName(opts.Name)
+	if err != nil {
+		return nil, err
+	}
 	if err := skill.ValidateTree(e.skillsRoot()); err != nil {
 		return nil, err
 	}
@@ -216,6 +221,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		origin = state.OriginMock
 	}
 	st := state.NewState(id, opts.Request, opts.Provider, origin, now)
+	st.Name = name
 	st.PrimaryProvider = cfg.PrimaryProvider
 	st.PrimaryModel = cfg.PrimaryModel
 	st.FallbackProvider = cfg.FallbackProvider
@@ -275,7 +281,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 			workflowProvider = b.Provider
 		}
 	}
-	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "started", st.Origin, map[string]any{
+	startDetail := map[string]any{
 		"provider":          workflowProvider,
 		"adapter":           st.Provider,
 		"primary_provider":  cfg.PrimaryProvider,
@@ -285,7 +291,11 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		"fallback_enabled":  st.FallbackEnabled,
 		"brownfield":        st.Brownfield,
 		"plan_revision":     st.PlanRevision,
-	})
+	}
+	if st.Name != "" {
+		startDetail["name"] = st.Name
+	}
+	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "started", st.Origin, startDetail)
 	verifier, err := e.verifierFor(ws)
 	if err != nil {
 		return s.st, s.failWorkflow("create verifier: " + err.Error())
@@ -451,6 +461,9 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	resumeDetail := map[string]any{"previous_status": string(prevStatus)}
 	if recoveryMode != "" {
 		resumeDetail["recovery"] = recoveryMode
+	}
+	if st.Name != "" {
+		resumeDetail["name"] = st.Name
 	}
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "resumed", st.Origin, resumeDetail)
 	for _, t := range reopenedTasks {
