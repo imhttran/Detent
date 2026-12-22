@@ -16,6 +16,8 @@ var providerEnvKeys = []string{
 	"DETENT_PRIMARY_MODEL",
 	"DETENT_FALLBACK_PROVIDER",
 	"DETENT_FALLBACK_MODEL",
+	"DETENT_REVIEWER_PROVIDER",
+	"DETENT_REVIEWER_MODEL",
 	"DETENT_FALLBACK_ENABLED",
 	"DETENT_CLAUDE_BIN",
 	"DETENT_OLLAMA_BIN",
@@ -27,6 +29,8 @@ var providerEnvKeys = []string{
 	"ORCHESTRATOR_PRIMARY_MODEL",
 	"ORCHESTRATOR_FALLBACK_PROVIDER",
 	"ORCHESTRATOR_FALLBACK_MODEL",
+	"ORCHESTRATOR_REVIEWER_PROVIDER",
+	"ORCHESTRATOR_REVIEWER_MODEL",
 	"ORCHESTRATOR_FALLBACK_ENABLED",
 	"ORCHESTRATOR_CLAUDE_BIN",
 	"ORCHESTRATOR_OLLAMA_BIN",
@@ -103,6 +107,15 @@ func TestTrackedEnvExampleMatchesDefaults(t *testing.T) {
 		!cfg.FallbackEnabled || cfg.ClaudeBin != DefaultClaudeBin || cfg.OllamaBin != DefaultOllamaBin ||
 		cfg.Timeout != DefaultTaskTimeout || cfg.MaxTurns != DefaultMaxTurns {
 		t.Fatalf(".env.example does not produce built-in defaults: %+v", cfg)
+	}
+	if cfg.ReviewerConfigured() || cfg.ReviewerProvider != "" || cfg.ReviewerModel != "" || cfg.ReviewerIndependent() {
+		t.Fatalf(".env.example must leave reviewer settings unset by default: %+v", cfg)
+	}
+	if _, ok := values["DETENT_REVIEWER_PROVIDER"]; ok {
+		t.Fatalf(".env.example must not set an active reviewer provider: %q", values["DETENT_REVIEWER_PROVIDER"])
+	}
+	if _, ok := values["DETENT_REVIEWER_MODEL"]; ok {
+		t.Fatalf(".env.example must not set an active reviewer model: %q", values["DETENT_REVIEWER_MODEL"])
 	}
 }
 

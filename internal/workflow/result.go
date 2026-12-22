@@ -33,8 +33,19 @@ func (s *session) failUnrecoverable(task *state.TaskState, info attemptInfo, las
 	task.Unrecoverable = true
 	task.Status = state.TaskFailed
 	task.LastError = lastError
+	addReviewDetail(task, info, detail)
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, outcome, info.origin, detail)
 	return s.failWorkflow(reason)
+}
+
+// addReviewDetail records reviewer attribution and independence on review
+// task failure events without changing non-review event payloads.
+func addReviewDetail(task *state.TaskState, info attemptInfo, detail map[string]any) {
+	if detail == nil || task == nil || task.Spec.Skill != "review" {
+		return
+	}
+	detail["review_independent"] = info.reviewIndependent
+	detail["duration_ms"] = info.durationMS
 }
 
 func resultSubjectHash(res skill.Result) string {
@@ -164,6 +175,7 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 	if res.model != "" {
 		info.model = res.model
 	}
+	info.durationMS = res.duration
 	if info.provider != "" {
 		task.Provider = info.provider
 	}
@@ -238,7 +250,7 @@ func (s *session) processReviewChanges(ctx context.Context, task *state.TaskStat
 		return err
 	}
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskCompleted, "CHANGES_REQUIRED", info.origin, map[string]any{
-		"provider": resp.Provider, "model": resp.Model, "duration_ms": resp.Duration, "artifacts": len(result.Artifacts),
+		"provider": resp.Provider, "model": resp.Model, "duration_ms": resp.Duration, "artifacts": len(result.Artifacts), "review_independent": info.reviewIndependent,
 	})
 	feedback := result.Summary + "\n" + strings.Join(result.Findings, "\n")
 	return s.triggerReplan(ctx, info, "review_changes_required", feedback)
@@ -398,6 +410,12 @@ func (s *session) finishTask(ctx context.Context, task *state.TaskState, info at
 	}
 	detail["result_status"] = outcome
 	detail["findings"] = len(task.Findings)
+	if task.Spec.Skill == "review" {
+		detail["review_independent"] = info.reviewIndependent
+		if _, ok := detail["duration_ms"]; !ok {
+			detail["duration_ms"] = info.durationMS
+		}
+	}
 	for k, v := range extra {
 		detail[k] = v
 	}
@@ -598,28 +616,30 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 		task.NonFallbackable = true
 	}
 	if kind == "policy" {
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "violation", origin, map[string]any{
+		detail := map[string]any{
 			"reason": feedback, "provider": info.provider, "model": info.model,
-		})
+		}
+		addReviewDetail(task, info, detail)
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "violation", origin, detail)
 		task.Status = state.TaskFailed
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy", origin, map[string]any{
-			"reason": feedback, "provider": info.provider, "model": info.model,
-		})
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy", origin, detail)
 		return s.failWorkflow("provider policy failure in task " + task.Spec.Key + ": " + feedback)
 	}
 	terminal := func() error {
 		task.Status = state.TaskFailed
 		task.LastError = feedback
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, kind, origin, map[string]any{
+		detail := map[string]any{
 			"reason": feedback, "provider": info.provider, "model": info.model,
-		})
+		}
+		addReviewDetail(task, info, detail)
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, kind, origin, detail)
 		return s.failWorkflow(fmt.Sprintf("task %s failed after %d attempt(s): %s", task.Spec.Key, task.Attempts, kind))
 	}
 	if task.FallbackUsed && task.Attempts > task.Spec.MaxAttempts {
 		return terminal()
 	}
 	if task.Attempts >= task.Spec.MaxAttempts {
-		eligible := kind == provider.ErrTimeout || kind == provider.ErrUnavailable
+		eligible := (kind == provider.ErrTimeout || kind == provider.ErrUnavailable) && task.Spec.Skill != "review"
 		if eligible && !task.NonFallbackable && !task.FallbackUsed && s.st.FallbackEnabled {
 			task.FallbackUsed = true
 			next := task.Attempts + 1
@@ -642,10 +662,12 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 	if task.FallbackUsed {
 		return terminal()
 	}
-	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventRetry, "scheduled", origin, map[string]any{
+	detail := map[string]any{
 		"reason": kind, "attempt_next": task.Attempts + 1, "feedback": feedback,
 		"provider": info.provider, "model": info.model,
-	})
+	}
+	addReviewDetail(task, info, detail)
+	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventRetry, "scheduled", origin, detail)
 	s.startRecovery(task, "retry", kind)
 	task.Status = state.TaskPending
 	task.LastError = ""

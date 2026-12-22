@@ -361,7 +361,7 @@ func TestScheduledFallbackRequiresEnabledFallback(t *testing.T) {
 	disabled := false
 	st.FallbackConfigEnabled = &disabled
 	st.Tasks = []state.TaskState{{
-		Spec:   state.TaskSpec{Key: "review", Title: "Review", Skill: "review", Objective: "do it", MaxAttempts: 2},
+		Spec:   state.TaskSpec{Key: "tests", Title: "Add tests", Skill: "testing", Objective: "do it", MaxAttempts: 2},
 		Status: state.TaskPending, Attempts: 2, FallbackUsed: true, Revision: 1,
 	}}
 	store := state.NewStore(varRoot, st.ID)
