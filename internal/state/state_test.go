@@ -433,6 +433,33 @@ func TestMetricsReviewerTaskKeyReuseAcrossRevisions(t *testing.T) {
 	}
 }
 
+func TestMetricsReviewerTaskKeyReuseWithoutSkillDetail(t *testing.T) {
+	base := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	at := func(sec int) time.Time { return base.Add(time.Duration(sec) * time.Second) }
+	events := []Event{
+		{Seq: 1, Time: at(0), Workflow: "w1", Type: EventWorkflowStarted, Origin: OriginRealProvider},
+		{Seq: 2, Time: at(1), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(1), "skill": "review", "provider": "ollama", "model": "inkling-2-small:cloud",
+		}},
+		{Seq: 3, Time: at(2), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "APPROVED", Detail: map[string]any{
+			"duration_ms": float64(100), "review_independent": true,
+		}},
+		// A crafted replan may reuse the same key for a non-review task whose
+		// task_started detail omits the optional skill field.
+		{Seq: 4, Time: at(3), Workflow: "w1", Task: "review", Attempt: 1, Origin: OriginRealProvider, Type: EventTaskStarted, Detail: map[string]any{
+			"plan_revision": float64(2), "provider": "mock", "model": "mock",
+		}},
+		{Seq: 5, Time: at(4), Workflow: "w1", Task: "review", Attempt: 1, Type: EventTaskCompleted, Outcome: "COMPLETED", Detail: map[string]any{
+			"duration_ms": float64(999),
+		}},
+		{Seq: 6, Time: at(5), Workflow: "w1", Type: EventWorkflowCompleted},
+	}
+	m := ComputeMetrics(events)
+	if m.ReviewerAttempts != 1 || m.ReviewerOutcomes["APPROVED"] != 1 || m.ReviewerOutcomes["COMPLETED"] != 0 || m.ReviewerDurationMS != 100 {
+		t.Fatalf("reviewer metrics contaminated by reused task key without skill detail: %+v", m)
+	}
+}
+
 func assertRate(t *testing.T, name string, got *float64, want float64) {
 	t.Helper()
 	if got == nil {
