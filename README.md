@@ -115,7 +115,7 @@ flowchart TD
 ```sh
 make install-hooks     # repository-local core.hooksPath=.githooks
 make install-skills    # idempotent Claude skill symlinks
-make verify            # complete local gate (skills/scripts, format, vet, tests, race, coverage, build)
+make verify            # complete local gate (skills/scripts, format, vet, race+coverage tests, build)
 make build             # builds bin/detent
 ./bin/detent help
 ```
@@ -387,7 +387,8 @@ make lint            # gofmt check + go vet
 make test            # go test ./...
 make race            # go test -race ./...
 make coverage        # coverage report under build/coverage.out
-make verify          # complete local gate (skills/scripts, format, vet, tests, race, coverage, build)
+make race-coverage   # one combined race-detector and coverage test pass (used by verify)
+make verify          # complete local gate (skills/scripts, format, vet, race+coverage tests, build)
 make verify-linux    # platform-independent gate used by Ubuntu CI
 make verify-macos    # macOS-only sandbox, workspace, process/TTY, and setup-script checks (run locally before merge outside the pre-push allowlist)
 make install-hooks   # repository-local Git hooks

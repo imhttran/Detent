@@ -9,7 +9,7 @@ MACOS_SANDBOX ?= /usr/bin/sandbox-exec
 GO_FILES = $(shell find . -name '*.go' -type f -not -path './bin/*' -not -path './var/*' -not -path './examples/*')
 GO_LINT = test -z "$$(gofmt -l $(GO_FILES))" && $(GO) vet ./...
 
-.PHONY: help build run format lint test race coverage verify verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
+.PHONY: help build run format lint test race coverage race-coverage verify verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
 
 help: ## Display available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -38,16 +38,20 @@ coverage: ## Generate Go statement coverage
 	$(GO) test -coverprofile=build/coverage.out ./...
 	$(GO) tool cover -func=build/coverage.out
 
+race-coverage: ## Run automated tests with the race detector and statement coverage
+	mkdir -p build
+	$(GO) test -race -coverprofile=build/coverage.out ./...
+	$(GO) tool cover -func=build/coverage.out
+
 verify-build: ## Verify all packages build
 	$(GO) build -o /dev/null ./...
 
+# One combined race+coverage Go test pass runs the full suite for both gates.
 verify-linux: ## Run the complete platform-independent verification gate (Ubuntu CI)
 	$(MAKE) verify-skills
 	$(MAKE) test-scripts
 	$(MAKE) lint
-	$(MAKE) test
-	$(MAKE) race
-	$(MAKE) coverage
+	$(MAKE) race-coverage
 	$(MAKE) verify-build
 
 verify-macos: ## Run macOS-specific verification (requires macOS with sandbox-exec)

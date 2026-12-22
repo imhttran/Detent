@@ -28,7 +28,7 @@ Added an optional reviewer provider/model binding (`DETENT_REVIEWER_PROVIDER`/`D
 
 ## 2. Current verification gates
 
-- `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, `go test ./...`, `go test -race ./...`, coverage, and build verification.
+- `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass for tests, race detection, and coverage, and build verification.
 - `make install-hooks`: repository-local `core.hooksPath=.githooks`.
 - `make install-skills`: idempotent relative skill symlink installation.
 - `make smoke`: opt-in read-only real-provider smoke test; consumes provider quota and is never run automatically.
