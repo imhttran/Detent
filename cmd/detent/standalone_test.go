@@ -55,6 +55,7 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 
 	if code := run([]string{
 		"run", "--provider", "mock", "--mock-script", mockScript,
+		"--reviewer-provider", "ollama", "--reviewer-model", "inkling-2-small:cloud",
 		"--request", "Update the example README and record a change note.",
 		"--inject-fault", "implementation:1:verify_fail",
 	}); code != 0 {
@@ -64,6 +65,9 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 	st := loadWorkflow(t, varRoot, id)
 	if st.Status != state.StatusAwaitingHuman || st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalDesign || st.Pending.ApprovalToken == "" {
 		t.Fatalf("unexpected initial design checkpoint: status=%s pending=%+v", st.Status, st.Pending)
+	}
+	if !st.ReviewerConfigured || st.ReviewerProvider != "ollama" || st.ReviewerModel != "inkling-2-small:cloud" {
+		t.Fatalf("reviewer binding not persisted: %+v", st)
 	}
 	if st.Task("requirements") == nil || st.Task("requirements").Status != state.TaskDone {
 		t.Fatalf("requirements did not complete before design checkpoint")
@@ -116,6 +120,11 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 			t.Fatalf("task %s not done: %+v", key, task)
 		}
 	}
+	for _, key := range []string{"review-a", "review-b"} {
+		if task := st.Task(key); task.ReviewIndependent == nil || !*task.ReviewIndependent {
+			t.Fatalf("task %s should be labeled independent: %+v", key, task.ReviewIndependent)
+		}
+	}
 	if release := st.Task("release"); release == nil || release.ResultStatus != "READY" {
 		t.Fatalf("release task not awaiting approval with READY result: %+v", release)
 	}
@@ -141,6 +150,20 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 	}
 	if !hasWorkflowEventForTask(evs, "review-a", state.EventTaskCompleted) || !hasWorkflowEventForTask(evs, "review-b", state.EventTaskCompleted) {
 		t.Fatalf("parallel review tasks did not both complete")
+	}
+	for _, key := range []string{"review-a", "review-b"} {
+		var sawReviewerStart bool
+		for _, e := range evs {
+			if e.Type == state.EventTaskStarted && e.Task == key {
+				if e.Detail["profile"] != "reviewer" || e.Detail["review_independent"] != true {
+					t.Fatalf("review task %s started with wrong reviewer labels: %+v", key, e.Detail)
+				}
+				sawReviewerStart = true
+			}
+		}
+		if !sawReviewerStart {
+			t.Fatalf("missing reviewer task_started event for %s", key)
+		}
 	}
 	var approvals int
 	for _, e := range evs {
@@ -201,6 +224,12 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 	}
 	if m.AttemptsByProvider["mock"] == 0 || m.AttemptsByModel["mock"] == 0 {
 		t.Fatalf("missing mock provider attribution in metrics: %+v", m)
+	}
+	if m.ReviewerAttempts < 2 || m.ReviewerAttemptsByProvider["mock"] < 2 || m.ReviewerAttemptsByOrigin[state.OriginMock] < 2 {
+		t.Fatalf("missing mock reviewer attribution in metrics: %+v", m)
+	}
+	if m.ReviewerOutcomes["APPROVED"] < 2 {
+		t.Fatalf("missing reviewer outcomes in metrics: %+v", m.ReviewerOutcomes)
 	}
 }
 

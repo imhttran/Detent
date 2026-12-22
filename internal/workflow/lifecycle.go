@@ -119,7 +119,9 @@ func (e *Engine) config() provider.Config {
 
 // configFor returns the effective provider configuration for a workflow. Role
 // bindings persisted on the state take precedence so resumed workflows keep
-// the provider/model selected when they started.
+// the provider/model selected when they started. Reviewer bindings are cleared
+// for workflows that started without them so resume never silently introduces a
+// new reviewer binding.
 func (e *Engine) configFor(st *state.State) provider.Config {
 	cfg := e.config()
 	if st != nil {
@@ -135,11 +137,33 @@ func (e *Engine) configFor(st *state.State) provider.Config {
 		if st.FallbackModel != "" {
 			cfg.FallbackModel = st.FallbackModel
 		}
+		if st.ReviewerConfigured {
+			cfg.ReviewerProvider = st.ReviewerProvider
+			cfg.ReviewerModel = st.ReviewerModel
+		} else {
+			cfg.ReviewerProvider = ""
+			cfg.ReviewerModel = ""
+		}
 		if st.FallbackConfigEnabled != nil {
 			cfg.FallbackEnabled = *st.FallbackConfigEnabled
 		}
 	}
 	return cfg
+}
+
+// reviewerProfile returns the profile used to dispatch a review task. Unset
+// reviewer settings keep the primary profile (same-model review routing).
+func (e *Engine) reviewerProfile(st *state.State) string {
+	if e.configFor(st).ReviewerConfigured() {
+		return provider.ProfileReviewer
+	}
+	return provider.ProfilePrimary
+}
+
+// reviewIndependent reports whether review tasks are labeled independent for
+// this workflow's effective bindings.
+func (e *Engine) reviewIndependent(st *state.State) bool {
+	return e.configFor(st).ReviewerIndependent()
 }
 
 func (e *Engine) attemptIdentity(st *state.State, profile string) (string, string) {
@@ -226,6 +250,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	st.PrimaryModel = cfg.PrimaryModel
 	st.FallbackProvider = cfg.FallbackProvider
 	st.FallbackModel = cfg.FallbackModel
+	st.ReviewerProvider = cfg.ReviewerProvider
+	st.ReviewerModel = cfg.ReviewerModel
+	st.ReviewerConfigured = cfg.ReviewerConfigured()
 	fallbackConfigEnabled := cfg.FallbackEnabled
 	st.FallbackConfigEnabled = &fallbackConfigEnabled
 	st.MockScript = mockScript
@@ -291,6 +318,11 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		"fallback_enabled":  st.FallbackEnabled,
 		"brownfield":        st.Brownfield,
 		"plan_revision":     st.PlanRevision,
+	}
+	if st.ReviewerConfigured {
+		startDetail["reviewer_provider"] = cfg.ReviewerProvider
+		startDetail["reviewer_model"] = cfg.ReviewerModel
+		startDetail["reviewer_independent"] = cfg.ReviewerIndependent()
 	}
 	if st.Name != "" {
 		startDetail["name"] = st.Name
@@ -408,6 +440,12 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	// fallback have since swapped: defaulting them would silently rebind.
 	if st.Provider == provider.ProviderClaude && (st.PrimaryProvider == "" || st.PrimaryModel == "" || st.FallbackProvider == "" || st.FallbackModel == "") {
 		return st, fmt.Errorf("workflow %s predates saved provider bindings and cannot be resumed: finish it with the Detent version that started it, or start a new run", id)
+	}
+	if st.ReviewerConfigured && (st.ReviewerProvider == "" || st.ReviewerModel == "") {
+		return st, fmt.Errorf("workflow %s has an incomplete saved reviewer binding and cannot be resumed", id)
+	}
+	if !st.ReviewerConfigured && (st.ReviewerProvider != "" || st.ReviewerModel != "") {
+		return st, fmt.Errorf("workflow %s has an inconsistent saved reviewer binding and cannot be resumed", id)
 	}
 	prevStatus := st.Status
 	recoveryMode := ""
@@ -536,14 +574,16 @@ func assignFaults(st *state.State) {
 }
 
 type attemptInfo struct {
-	key      string
-	attempt  int
-	profile  string
-	origin   string
-	fault    string
-	revision int
-	provider string
-	model    string
+	key               string
+	attempt           int
+	profile           string
+	origin            string
+	fault             string
+	revision          int
+	provider          string
+	model             string
+	reviewIndependent bool
+	durationMS        int64
 }
 
 type attemptResult struct {
@@ -556,6 +596,7 @@ type attemptResult struct {
 	ignoreRules   []string // .gitignore files the provider added or changed
 	provider      string
 	model         string
+	duration      int64
 	planted       []string // Claude settings found before provider launch
 }
 
@@ -779,6 +820,11 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 	infos := make([]attemptInfo, 0, len(batch))
 	for _, task := range batch {
 		fallbackAttempt := task.FallbackUsed && task.Attempts >= task.Spec.MaxAttempts
+		if task.Spec.Skill == "review" && fallbackAttempt {
+			task.Status = state.TaskFailed
+			task.LastError = "review tasks do not support fallback to the implementation provider"
+			return nil, s.failWorkflow("task " + task.Spec.Key + " review task cannot use fallback")
+		}
 		if fallbackAttempt && task.Attempts >= task.Spec.MaxAttempts+1 {
 			task.Status = state.TaskFailed
 			task.LastError = "fallback attempt budget exhausted"
@@ -795,8 +841,16 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			return nil, s.failWorkflow("task " + task.Spec.Key + " has no attempts remaining")
 		}
 		profile := provider.ProfilePrimary
-		if fallbackAttempt {
+		review := task.Spec.Skill == "review"
+		if review {
+			profile = s.e.reviewerProfile(s.st)
+		} else if fallbackAttempt {
 			profile = provider.ProfileFallback
+		}
+		independent := false
+		if review {
+			independent = s.e.reviewIndependent(s.st)
+			task.ReviewIndependent = &independent
 		}
 		task.Attempts++
 		task.Status = state.TaskRunning
@@ -807,7 +861,8 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			origin = state.OriginRealProvider
 		}
 		faultName := ""
-		if profile == provider.ProfilePrimary {
+		primaryAttempt := profile == provider.ProfilePrimary || (review && profile == provider.ProfileReviewer)
+		if primaryAttempt {
 			for i := range s.st.Faults {
 				f := &s.st.Faults[i]
 				if !f.Used && f.TaskKey == task.Spec.Key && f.Attempt == task.Attempts && f.Skill == task.Spec.Skill {
@@ -819,12 +874,13 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			}
 		}
 		info := attemptInfo{
-			key:      task.Spec.Key,
-			attempt:  task.Attempts,
-			profile:  profile,
-			origin:   origin,
-			fault:    faultName,
-			revision: s.st.PlanRevision,
+			key:               task.Spec.Key,
+			attempt:           task.Attempts,
+			profile:           profile,
+			origin:            origin,
+			fault:             faultName,
+			revision:          s.st.PlanRevision,
+			reviewIndependent: independent,
 		}
 		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
 		if faultName != "" {
@@ -843,6 +899,9 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 		detail := map[string]any{
 			"skill": task.Spec.Skill, "profile": profile,
 			"provider": info.provider, "model": info.model, "plan_revision": info.revision,
+		}
+		if review {
+			detail["review_independent"] = independent
 		}
 		if faultName != "" {
 			detail["injected_fault"] = faultName

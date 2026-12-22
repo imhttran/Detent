@@ -298,7 +298,19 @@ func (s *session) completePendingApproval(ctx context.Context, p *state.Pending)
 
 // approvalInfo describes a task whose approval is decided outside an attempt.
 func (s *session) approvalInfo(task *state.TaskState) attemptInfo {
-	return attemptInfo{key: task.Spec.Key, attempt: task.Attempts, origin: task.Origin, revision: s.st.PlanRevision, profile: provider.ProfilePrimary}
+	info := attemptInfo{key: task.Spec.Key, attempt: task.Attempts, origin: task.Origin, revision: s.st.PlanRevision, profile: provider.ProfilePrimary}
+	if task.Spec.Skill == "review" {
+		info.profile = s.e.reviewerProfile(s.st)
+		info.provider = task.Provider
+		info.model = task.Model
+		info.durationMS = task.DurationMS
+		if task.ReviewIndependent != nil {
+			info.reviewIndependent = *task.ReviewIndependent
+		} else {
+			info.reviewIndependent = s.e.reviewIndependent(s.st)
+		}
+	}
+	return info
 }
 
 func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, info attemptInfo, p *state.Pending) error {

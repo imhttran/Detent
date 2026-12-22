@@ -80,6 +80,8 @@ type TaskState struct {
 	Provider            string     `json:"provider,omitempty"`
 	Model               string     `json:"model,omitempty"`
 	Origin              string     `json:"origin,omitempty"`
+	ReviewIndependent   *bool      `json:"review_independent,omitempty"`
+	DurationMS          int64      `json:"duration_ms,omitempty"`
 	LastArtifactHash    string     `json:"last_artifact_hash,omitempty"`
 	RecoveryID          string     `json:"recovery_id,omitempty"`
 }
@@ -138,21 +140,26 @@ type Pending struct {
 }
 
 type State struct {
-	Version           int    `json:"version"`
-	ID                string `json:"id"`
-	Name              string `json:"name,omitempty"`
-	Request           string `json:"request"`
-	Provider          string `json:"provider"`
-	PrimaryProvider   string `json:"primary_provider,omitempty"`
-	PrimaryModel      string `json:"primary_model,omitempty"`
-	FallbackProvider  string `json:"fallback_provider,omitempty"`
-	FallbackModel     string `json:"fallback_model,omitempty"`
-	MockScript        string `json:"mock_script,omitempty"`
-	Origin            string `json:"origin"`
-	Status            Status `json:"status"`
-	PlanRevision      int    `json:"plan_revision"`
-	SourceFingerprint string `json:"source_fingerprint"`
-	Baseline          string `json:"baseline,omitempty"`
+	Version          int    `json:"version"`
+	ID               string `json:"id"`
+	Name             string `json:"name,omitempty"`
+	Request          string `json:"request"`
+	Provider         string `json:"provider"`
+	PrimaryProvider  string `json:"primary_provider,omitempty"`
+	PrimaryModel     string `json:"primary_model,omitempty"`
+	FallbackProvider string `json:"fallback_provider,omitempty"`
+	FallbackModel    string `json:"fallback_model,omitempty"`
+	ReviewerProvider string `json:"reviewer_provider,omitempty"`
+	ReviewerModel    string `json:"reviewer_model,omitempty"`
+	// ReviewerConfigured records whether reviewer bindings were configured when
+	// the workflow started; unset legacy states keep primary review routing.
+	ReviewerConfigured bool   `json:"reviewer_configured,omitempty"`
+	MockScript         string `json:"mock_script,omitempty"`
+	Origin             string `json:"origin"`
+	Status             Status `json:"status"`
+	PlanRevision       int    `json:"plan_revision"`
+	SourceFingerprint  string `json:"source_fingerprint"`
+	Baseline           string `json:"baseline,omitempty"`
 	// WarmPending is true until warm-up and baseline pass, before any dispatch.
 	WarmPending bool `json:"warm_pending,omitempty"`
 	// IgnoreBefore snapshots .gitignore files while a mutating task runs.

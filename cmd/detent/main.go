@@ -97,6 +97,7 @@ Commands:
 Provider role overrides supported by preflight and run:
   --primary-provider <claude|ollama>  --primary-model <model>
   --fallback-provider <claude|ollama> --fallback-model <model>
+  --reviewer-provider <claude|ollama> --reviewer-model <model>
   --fallback-enabled <true|false>
 Precedence: CLI options > process DETENT_* env > operator .env > legacy ORCHESTRATOR_* env > defaults.
 
@@ -219,6 +220,8 @@ type providerFlags struct {
 	primaryModel     string
 	fallbackProvider string
 	fallbackModel    string
+	reviewerProvider string
+	reviewerModel    string
 	fallbackEnabled  optionalBoolFlag
 }
 
@@ -227,6 +230,8 @@ func (p *providerFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&p.primaryModel, "primary-model", "", "primary model (overrides env/.env)")
 	fs.StringVar(&p.fallbackProvider, "fallback-provider", "", "fallback provider identity: claude or ollama (overrides env/.env)")
 	fs.StringVar(&p.fallbackModel, "fallback-model", "", "fallback model (overrides env/.env)")
+	fs.StringVar(&p.reviewerProvider, "reviewer-provider", "", "independent review provider identity: claude or ollama (overrides env/.env)")
+	fs.StringVar(&p.reviewerModel, "reviewer-model", "", "independent review model (overrides env/.env)")
 	fs.Var(&p.fallbackEnabled, "fallback-enabled", "enable eligible-failure fallback: true or false (overrides env/.env)")
 }
 
@@ -236,6 +241,8 @@ func (p *providerFlags) overrides() provider.Overrides {
 		PrimaryModel:     p.primaryModel,
 		FallbackProvider: p.fallbackProvider,
 		FallbackModel:    p.fallbackModel,
+		ReviewerProvider: p.reviewerProvider,
+		ReviewerModel:    p.reviewerModel,
 	}
 	if p.fallbackEnabled.set {
 		v := p.fallbackEnabled.value

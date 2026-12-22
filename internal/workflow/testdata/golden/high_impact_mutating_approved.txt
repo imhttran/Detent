@@ -22,8 +22,8 @@ engine task=docs attempt=1 verification/passed origin=MOCK {"command":"./scripts
 engine task=docs attempt=1 task_completed/COMPLETED origin=MOCK {"commit":"<hex>","diff_hash":"<hex>","findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=tests attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"testing"}
 engine task=tests attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
-engine task=review attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"review"}
-engine task=review attempt=1 task_completed/APPROVED origin=MOCK {"findings":1,"model":"mock-model","provider":"mock","result_status":"APPROVED"}
+engine task=review attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","review_independent":false,"skill":"review"}
+engine task=review attempt=1 task_completed/APPROVED origin=MOCK {"findings":1,"model":"mock-model","provider":"mock","result_status":"APPROVED","review_independent":false}
 engine task=release attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"release"}
 engine task=release attempt=1 verification/passed origin=MOCK {"exit_code":0,"stage":"verify_all"}
 human task=release attempt=1 approval/requested origin= {"kind":"release","revision":1,"subject_hash":"<hex>","summary":"Approve release readiness for task \"release\" at plan revision 1 (cumulative diff sha256 <hex>)."}
