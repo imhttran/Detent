@@ -8,7 +8,7 @@ set -eu
 
 # Lifecycle skills are scheduled by Detent; operator skills are manually invoked.
 LIFECYCLE_SKILLS="requirements architecture planning implementation testing documentation review release"
-OPERATOR_SKILLS="skill-review"
+OPERATOR_SKILLS="skill-review project-pickup"
 CANONICAL_SKILLS="$LIFECYCLE_SKILLS $OPERATOR_SKILLS"
 
 usage() {
@@ -225,7 +225,7 @@ if [ "$mode" = check ]; then
     check_symlink "$name" || fail "missing Claude skill symlink: .claude/skills/$name (run 'make install-skills')"
   done
   validate_claude_md
-  printf 'Claude skill symlinks verified (9 skills).\n'
+  printf 'Claude skill symlinks verified (10 skills).\n'
   exit 0
 fi
 
@@ -245,4 +245,4 @@ if [ -n "$missing" ]; then
     printf 'installed .claude/skills/%s -> ../../.agents/skills/%s\n' "$name" "$name"
   done
 fi
-printf 'Claude skill symlinks are ready (9 skills).\n'
+printf 'Claude skill symlinks are ready (10 skills).\n'
