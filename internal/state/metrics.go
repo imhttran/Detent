@@ -222,17 +222,21 @@ func ComputeMetrics(events []Event) Metrics {
 				if m, ok := e.Detail["model"].(string); ok && m != "" {
 					a.models[m]++
 				}
-				if skill, ok := e.Detail["skill"].(string); ok && skill == "review" {
-					a.reviews[e.Task] = true
-					a.revAttempts++
-					if e.Origin != "" {
-						a.revOrigins[e.Origin]++
-					}
-					if p, ok := e.Detail["provider"].(string); ok && p != "" {
-						a.revProviders[p]++
-					}
-					if m, ok := e.Detail["model"].(string); ok && m != "" {
-						a.revModels[m]++
+				if skill, ok := e.Detail["skill"].(string); ok {
+					if skill != "review" {
+						delete(a.reviews, e.Task)
+					} else {
+						a.reviews[e.Task] = true
+						a.revAttempts++
+						if e.Origin != "" {
+							a.revOrigins[e.Origin]++
+						}
+						if p, ok := e.Detail["provider"].(string); ok && p != "" {
+							a.revProviders[p]++
+						}
+						if m, ok := e.Detail["model"].(string); ok && m != "" {
+							a.revModels[m]++
+						}
 					}
 				}
 			}

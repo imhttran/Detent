@@ -301,7 +301,9 @@ func (s *session) approvalInfo(task *state.TaskState) attemptInfo {
 	info := attemptInfo{key: task.Spec.Key, attempt: task.Attempts, origin: task.Origin, revision: s.st.PlanRevision, profile: provider.ProfilePrimary}
 	if task.Spec.Skill == "review" {
 		info.profile = s.e.reviewerProfile(s.st)
-		info.review = true
+		info.provider = task.Provider
+		info.model = task.Model
+		info.durationMS = task.DurationMS
 		if task.ReviewIndependent != nil {
 			info.reviewIndependent = *task.ReviewIndependent
 		} else {

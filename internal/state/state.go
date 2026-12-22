@@ -81,6 +81,7 @@ type TaskState struct {
 	Model               string     `json:"model,omitempty"`
 	Origin              string     `json:"origin,omitempty"`
 	ReviewIndependent   *bool      `json:"review_independent,omitempty"`
+	DurationMS          int64      `json:"duration_ms,omitempty"`
 	LastArtifactHash    string     `json:"last_artifact_hash,omitempty"`
 	RecoveryID          string     `json:"recovery_id,omitempty"`
 }

@@ -444,6 +444,9 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if st.ReviewerConfigured && (st.ReviewerProvider == "" || st.ReviewerModel == "") {
 		return st, fmt.Errorf("workflow %s has an incomplete saved reviewer binding and cannot be resumed", id)
 	}
+	if !st.ReviewerConfigured && (st.ReviewerProvider != "" || st.ReviewerModel != "") {
+		return st, fmt.Errorf("workflow %s has an inconsistent saved reviewer binding and cannot be resumed", id)
+	}
 	prevStatus := st.Status
 	recoveryMode := ""
 	var reopenedTasks []*state.TaskState
@@ -579,7 +582,6 @@ type attemptInfo struct {
 	revision          int
 	provider          string
 	model             string
-	review            bool
 	reviewIndependent bool
 	durationMS        int64
 }
@@ -878,7 +880,6 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			origin:            origin,
 			fault:             faultName,
 			revision:          s.st.PlanRevision,
-			review:            review,
 			reviewIndependent: independent,
 		}
 		info.provider, info.model = s.e.attemptIdentity(s.st, profile)

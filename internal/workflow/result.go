@@ -44,6 +44,12 @@ func addReviewDetail(task *state.TaskState, info attemptInfo, detail map[string]
 	if detail == nil || task == nil || task.Spec.Skill != "review" {
 		return
 	}
+	if info.provider != "" {
+		detail["provider"] = info.provider
+	}
+	if info.model != "" {
+		detail["model"] = info.model
+	}
 	detail["review_independent"] = info.reviewIndependent
 	detail["duration_ms"] = info.durationMS
 }
@@ -176,6 +182,9 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 		info.model = res.model
 	}
 	info.durationMS = res.duration
+	if task.Spec.Skill == "review" {
+		task.DurationMS = info.durationMS
+	}
 	if info.provider != "" {
 		task.Provider = info.provider
 	}

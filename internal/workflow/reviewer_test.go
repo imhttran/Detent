@@ -13,6 +13,7 @@ import (
 	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
+	"github.com/imhttran/Detent/internal/workspace"
 )
 
 func newReviewerEngine(t *testing.T, repo, varRoot string, prov provider.TaskProvider, fv *fakeVerifier, p Prompter, fallback bool, reviewerProvider, reviewerModel string) *Engine {
@@ -482,14 +483,16 @@ func TestReviewerReadOnlyIntegrityEnforced(t *testing.T) {
 
 func TestResumeRejectsInvalidPersistedReviewerBinding(t *testing.T) {
 	cases := []struct {
-		name     string
-		provider string
-		model    string
-		want     string
+		name       string
+		configured bool
+		provider   string
+		model      string
+		want       string
 	}{
-		{"incomplete binding", "", "", "incomplete saved reviewer binding"},
-		{"invalid provider", "bogus", "m", "reviewer"},
-		{"invalid model", provider.ProviderOllama, "bad model", "model"},
+		{"incomplete binding", true, "", "", "incomplete saved reviewer binding"},
+		{"inconsistent unconfigured binding", false, provider.ProviderOllama, "inkling-2-small:cloud", "inconsistent saved reviewer binding"},
+		{"invalid provider", true, "bogus", "m", "reviewer"},
+		{"invalid model", true, provider.ProviderOllama, "bad model", "model"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -498,7 +501,7 @@ func TestResumeRejectsInvalidPersistedReviewerBinding(t *testing.T) {
 			eng := newTestEngine(t, repo, varRoot, &scriptedProvider{}, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
 			st := state.NewState("wf-bad-reviewer", "Build it.", provider.ProviderMock, state.OriginMock, time.Now().UTC())
 			st.Status = state.StatusStopped
-			st.ReviewerConfigured = true
+			st.ReviewerConfigured = tc.configured
 			st.ReviewerProvider = tc.provider
 			st.ReviewerModel = tc.model
 			if err := state.NewStore(varRoot, st.ID).Save(st); err != nil {
@@ -508,6 +511,133 @@ func TestResumeRejectsInvalidPersistedReviewerBinding(t *testing.T) {
 				t.Fatalf("Resume error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestHighImpactReviewApprovalKeepsReviewerTelemetry(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	plan := standardPlan(2, 2)
+	for i := range plan {
+		if plan[i].Skill == "review" {
+			plan[i].HighImpact = true
+		}
+	}
+	prov := &scriptedProvider{fn: standardWithDuration(plan, 777)}
+	var rejections int32
+	prompter := &fakePrompter{interactive: true, approveFn: func(pr ApprovalPrompt) (string, string, error) {
+		if pr.Kind == state.ApprovalTask && pr.Task == "review" && atomic.AddInt32(&rejections, 1) == 1 {
+			return state.DecisionRejected, "review rejection test", nil
+		}
+		return state.DecisionApproved, "", nil
+	}}
+	eng := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, prompter, false, provider.ProviderOllama, "inkling-2-small:cloud")
+	st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if st.Status != state.StatusCompleted {
+		t.Fatalf("status = %s, want completed", st.Status)
+	}
+	reviewReqs := prov.CallsFor("review")
+	if len(reviewReqs) != 2 {
+		t.Fatalf("review calls = %d, want 2 after rejection retry", len(reviewReqs))
+	}
+	for i, req := range reviewReqs {
+		if req.Profile != provider.ProfileReviewer || req.Mutating {
+			t.Fatalf("review call %d profile=%q mutating=%t, want reviewer read-only", i, req.Profile, req.Mutating)
+		}
+	}
+	reviewTask := st.Task("review")
+	if reviewTask == nil || reviewTask.Status != state.TaskDone || reviewTask.DurationMS != 777 || reviewTask.Provider != "mock" || reviewTask.Model != "mock-model" {
+		t.Fatalf("review task state = %+v", reviewTask)
+	}
+	evs := readEvents(t, varRoot, st.ID)
+	var sawRetry, sawCompleted bool
+	for _, e := range evs {
+		if e.Task != "review" {
+			continue
+		}
+		switch e.Type {
+		case state.EventRetry:
+			sawRetry = true
+			if e.Detail["provider"] != "mock" || e.Detail["model"] != "mock-model" || e.Detail["duration_ms"] != float64(777) || e.Detail["review_independent"] != true {
+				t.Fatalf("review rejection retry detail = %+v", e.Detail)
+			}
+		case state.EventTaskCompleted:
+			if e.Outcome != "APPROVED" {
+				continue
+			}
+			sawCompleted = true
+			if e.Detail["provider"] != "mock" || e.Detail["model"] != "mock-model" || e.Detail["duration_ms"] != float64(777) || e.Detail["review_independent"] != true {
+				t.Fatalf("high-impact review completion detail = %+v", e.Detail)
+			}
+		}
+	}
+	if !sawRetry || !sawCompleted {
+		t.Fatalf("missing review retry=%t completion=%t events", sawRetry, sawCompleted)
+	}
+}
+
+type staticVersionRunner struct {
+	stdout string
+}
+
+func (r staticVersionRunner) Run(ctx context.Context, cmd workspace.Command) (workspace.Result, error) {
+	return workspace.Result{ExitCode: 0, Stdout: r.stdout}, nil
+}
+
+func TestRealProviderRunRequiresReviewerPreflight(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	plan := standardPlan(2, 2)
+	prov := &scriptedProvider{fn: standardHandler(plan)}
+	eng := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false, provider.ProviderOllama, "inkling-2-small:cloud")
+	eng.Config.ClaudeBin = "/bin/echo"
+	eng.Config.OllamaBin = "/bin/echo"
+	eng.Runner = staticVersionRunner{stdout: "1.0.0\n"}
+	ctx := context.Background()
+	cfg := eng.config()
+	digest := workspace.SandboxProfileDigest()
+	primaryVersion, err := provider.ProviderVersion(ctx, eng.Runner, cfg, provider.ProfilePrimary)
+	if err != nil {
+		t.Fatalf("primary version: %v", err)
+	}
+	if err := provider.SavePreflight(varRoot, provider.Record{
+		Profile: provider.ProfilePrimary,
+		Key:     provider.PreflightKey(cfg, provider.ProfilePrimary, primaryVersion, digest),
+		Passed:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := eng.Run(ctx, RunOptions{Request: "Build the requested feature.", Provider: provider.ProviderClaude})
+	if err == nil || st != nil || !strings.Contains(err.Error(), "reviewer record") {
+		t.Fatalf("Run with missing reviewer preflight = state %v err %v", st, err)
+	}
+	if len(prov.Calls()) != 0 {
+		t.Fatalf("provider dispatched despite missing reviewer preflight")
+	}
+	reviewerVersion, err := provider.ProviderVersion(ctx, eng.Runner, cfg, provider.ProfileReviewer)
+	if err != nil {
+		t.Fatalf("reviewer version: %v", err)
+	}
+	if err := provider.SavePreflight(varRoot, provider.Record{
+		Profile: provider.ProfileReviewer,
+		Key:     provider.PreflightKey(cfg, provider.ProfileReviewer, reviewerVersion, digest),
+		Passed:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stale := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false, provider.ProviderOllama, "stale-reviewer-model")
+	stale.Config.ClaudeBin = "/bin/echo"
+	stale.Config.OllamaBin = "/bin/echo"
+	stale.Runner = staticVersionRunner{stdout: "1.0.0\n"}
+	st, err = stale.Run(ctx, RunOptions{Request: "Build the requested feature.", Provider: provider.ProviderClaude})
+	if err == nil || st != nil || !strings.Contains(err.Error(), "reviewer record") {
+		t.Fatalf("Run with stale reviewer preflight = state %v err %v", st, err)
+	}
+	if len(prov.Calls()) != 0 {
+		t.Fatalf("provider dispatched despite stale reviewer preflight")
 	}
 }
 
