@@ -168,6 +168,22 @@ func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info 
 		p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
 		return s.finalizeApproved(ctx, task, info, p)
 	}
+	if kind == state.ApprovalTask {
+		// Reuse is bound to the same task and subject hash; it is recorded as a new
+		// engine decision at the current revision so audit history stays explicit.
+		if prior := s.st.LatestTaskApproval(task.Spec.Key, subject); prior != nil && prior.Decision == state.DecisionApproved {
+			s.st.Approvals = append(s.st.Approvals, state.Approval{
+				Kind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision,
+				Decision: state.DecisionApproved, Feedback: fmt.Sprintf("reused approval from plan revision %d", prior.Revision),
+				Actor: state.ActorEngine, At: s.now(),
+			})
+			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventApproval, state.DecisionApproved, "", map[string]any{
+				"kind": kind, "revision": s.st.PlanRevision, "subject_hash": subject, "channel": "reuse", "reused_from_revision": prior.Revision,
+			})
+			p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
+			return s.finalizeApproved(ctx, task, info, p)
+		}
+	}
 	token, err := newApprovalToken()
 	if err != nil {
 		return err

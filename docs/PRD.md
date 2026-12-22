@@ -54,6 +54,7 @@ The target repository is the current working directory; runtime state lives in i
 
 - Design, task graph, high-impact task diff/artifact, and release readiness always require human approval.
 - Decisions bind to workflow ID, plan revision, checkpoint kind, subject hash, and task where present; stale or duplicate approvals are rejected.
+- A `task` approval may be reused across plan revisions only for the same task and identical subject hash after a prior approval, recorded as a new engine-actor approval at the current revision; an empty-diff high-impact mutating task skips its task checkpoint. Design, plan, and release approvals are never reused or skipped (D18).
 - Interactive decisions use a TTY prompt. Noninteractive `approve`/`reject` require the pending checkpoint's per-checkpoint operator token, stored only in engine state and never exposed to provider environments or prompts.
 - Any result with `open_questions` creates a clarification checkpoint, blocks dependent work, rolls back mutating edits, does not consume an attempt, and permits at most two rounds per task per revision. Clarification answers currently require a TTY.
 

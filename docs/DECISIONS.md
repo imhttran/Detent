@@ -21,6 +21,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D15 | Path-filtered pre-push fast path                                                          | Accepted (implemented)                                       |
 | D16 | Skill-only GitHub Project pickup workflow (Phase 1)                                       | Accepted (implemented)                                       |
 | D17 | Bounded independent review and remediation                                                | Accepted (implemented)                                       |
+| D18 | Task approval reuse and empty-diff skip                                                   | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -137,3 +138,12 @@ Architectural and policy decisions for Detent. Requirements and architecture are
     - **Unchanged:** reviewer independence, `make verify`, `make verify-macos`, CI, approvals, security checks, the lifecycle JSON result contract, and engine retry budgets (D8). Lifecycle `review` maps `CHANGES_REQUIRED` and `BLOCKING`/`BLOCKER`/`MANDATORY` findings to blocking findings and `APPROVED` to no blocking findings; its statuses do not change.
 - **Rationale:** Bounds time, tokens, and verification cost while keeping every material defect, security issue, and acceptance gap blocking.
 - **Consequences:** `skill-review` verdict and severity rules follow this decision; a nonblocking finding is never grounds to rerun review or hold a pull request. Operators decide escalated cases.
+
+## D18: Task approval reuse and empty-diff skip
+
+- **Context:** After replanning, unchanged work re-requested approval, and high-impact mutating tasks that changed nothing still prompted for an empty diff (issue #2).
+- **Decision:** Only the `task` checkpoint is relaxed; `design`, `plan`, and `release` approvals are never reused or skipped.
+    - **Reuse:** a `task` approval is reused only when the task key and subject hash (staged diff hash or result artifact hash) are identical to the most recent decision for that task and subject across any plan revision, and that decision is an approval. A later rejection of the same subject blocks reuse. Reuse appends a new approval at the current plan revision with actor `engine` and feedback naming the source revision, and emits an `approval` event with `channel: reuse` and `reused_from_revision`, so revision binding and audit history stay explicit. A changed subject always requires a fresh human decision.
+    - **Empty diff:** a high-impact mutating task whose staged diff is empty records a `skipped` approval event (`reason: empty_diff`) and checkpoints without a prompt, because there is nothing to approve. Policy, verification, and source-fingerprint checks still run first; stale-diff rejection is unchanged.
+- **Rationale:** Removes redundant prompts without weakening the binding to workflow, revision, checkpoint kind, subject hash, and task, and without a configurable policy surface (configurable policies remain deferred, D12).
+- **Consequences:** The approval list can contain engine-actor entries; consumers must not assume every approval is human. Release approval and `apply` binding are unchanged.
