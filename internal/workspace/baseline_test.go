@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -127,6 +128,50 @@ func TestWorkspaceChangedPathsIncludesWorkingTreeAndStaged(t *testing.T) {
 	if got := strings.Join(paths, ","); got != "README.md,added.md" {
 		t.Fatalf("committed changed paths = %q", got)
 	}
+}
+
+func TestLockPathsReleasesInheritedDescriptor(t *testing.T) {
+	varRoot := t.TempDir()
+	unlock, err := LockPaths(varRoot, []string{"README.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(varRoot, "locks", "paths", PathLockKey("README.md")+".lock")
+	dupFD, err := syscall.Dup(findOpenFD(t, lockPath))
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	defer syscall.Close(dupFD)
+	unlock()
+	again, err := LockPaths(varRoot, []string{"README.md"})
+	if err != nil {
+		t.Fatalf("path lock still held after unlock with inherited descriptor open: %v", err)
+	}
+	again()
+}
+
+func findOpenFD(t *testing.T, path string) int {
+	t.Helper()
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStat, ok := want.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("unsupported Stat_t for %s", path)
+	}
+	for fd := 3; fd < 1024; fd++ {
+		var got syscall.Stat_t
+		if err := syscall.Fstat(fd, &got); err != nil {
+			continue
+		}
+		if got.Dev == wantStat.Dev && got.Ino == wantStat.Ino {
+			return fd
+		}
+	}
+	t.Fatalf("no open descriptor found for %s", path)
+	return -1
 }
 
 func TestLockPathsIsPerPathAndNonBlocking(t *testing.T) {

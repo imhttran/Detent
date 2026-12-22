@@ -58,6 +58,7 @@ func resumeNoninteractive(t *testing.T, repo, varRoot string, prov provider.Task
 }
 
 func TestOperatorApprovalValidNoninteractiveFlow(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -172,6 +173,7 @@ func TestOperatorApprovalValidNoninteractiveFlow(t *testing.T) {
 }
 
 func TestOperatorRejectionRetriesWithFeedback(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -216,6 +218,7 @@ func TestOperatorRejectionRetriesWithFeedback(t *testing.T) {
 }
 
 func TestOperatorApprovalDuplicateRejected(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -250,6 +253,7 @@ func TestOperatorApprovalDuplicateRejected(t *testing.T) {
 }
 
 func TestOperatorApprovalMismatchAndUnauthorized(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -345,6 +349,7 @@ func errFromDecision(eng *Engine, req DecisionRequest) error {
 }
 
 func TestOperatorApprovalStaleRejected(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -422,6 +427,7 @@ func commitWorkspaceChange(t *testing.T, ws *workspace.Workspace, content string
 }
 
 func TestOperatorTaskApprovalBindsStagedDiff(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)

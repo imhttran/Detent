@@ -3,6 +3,7 @@ package state
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -44,6 +45,55 @@ func TestStoreLockIsExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 	again()
+}
+
+func TestStoreLockReleasesInheritedDescriptor(t *testing.T) {
+	store := NewStore(t.TempDir(), "wf")
+	unlock, err := store.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(store.Dir(), "lock")
+	dupFD, err := syscall.Dup(findOpenFD(t, lockPath))
+	if err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	defer syscall.Close(dupFD)
+	unlock()
+
+	reopened, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := syscall.Flock(int(reopened.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("lock still held after unlock with inherited descriptor open: %v", err)
+	}
+	_ = syscall.Flock(int(reopened.Fd()), syscall.LOCK_UN)
+}
+
+func findOpenFD(t *testing.T, path string) int {
+	t.Helper()
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStat, ok := want.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("unsupported Stat_t for %s", path)
+	}
+	for fd := 3; fd < 1024; fd++ {
+		var got syscall.Stat_t
+		if err := syscall.Fstat(fd, &got); err != nil {
+			continue
+		}
+		if got.Dev == wantStat.Dev && got.Ino == wantStat.Ino {
+			return fd
+		}
+	}
+	t.Fatalf("no open descriptor found for %s", path)
+	return -1
 }
 
 func TestLatestArtifactsPrefersLastStoredWithinRevision(t *testing.T) {

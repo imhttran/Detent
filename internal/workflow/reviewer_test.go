@@ -47,6 +47,7 @@ func reviewEvent(t *testing.T, evs []state.Event, typ, task string, match func(s
 }
 
 func TestReviewUsesConfiguredReviewerBindingAndTelemetry(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -122,6 +123,7 @@ func TestReviewUsesConfiguredReviewerBindingAndTelemetry(t *testing.T) {
 }
 
 func TestReviewWithoutReviewerSettingsKeepsPrimaryRouting(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -158,6 +160,7 @@ func TestReviewWithoutReviewerSettingsKeepsPrimaryRouting(t *testing.T) {
 }
 
 func TestReviewerSameAsImplementationIsLabeledNotIndependent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		reviewerProvider string
@@ -168,6 +171,7 @@ func TestReviewerSameAsImplementationIsLabeledNotIndependent(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := setupRepo(t)
 			varRoot := t.TempDir()
 			plan := standardPlan(2, 2)
@@ -194,6 +198,7 @@ func TestReviewerSameAsImplementationIsLabeledNotIndependent(t *testing.T) {
 }
 
 func TestReviewerFailureModesFailClosedWithoutFallback(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		kind string
@@ -205,6 +210,7 @@ func TestReviewerFailureModesFailClosedWithoutFallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := setupRepo(t)
 			varRoot := t.TempDir()
 			plan := standardPlan(2, 2)
@@ -265,6 +271,7 @@ func TestReviewerFailureModesFailClosedWithoutFallback(t *testing.T) {
 }
 
 func TestInvalidReviewerConfigurationFailsBeforeDispatch(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name             string
 		reviewerProvider string
@@ -278,6 +285,7 @@ func TestInvalidReviewerConfigurationFailsBeforeDispatch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := setupRepo(t)
 			varRoot := t.TempDir()
 			plan := standardPlan(2, 2)
@@ -298,6 +306,7 @@ func TestInvalidReviewerConfigurationFailsBeforeDispatch(t *testing.T) {
 }
 
 func TestReviewLegacyScheduledFallbackFailsClosed(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	eng := newReviewerEngine(t, repo, varRoot, &scriptedProvider{}, &fakeVerifier{}, nil, false, provider.ProviderOllama, "inkling-2-small:cloud")
@@ -331,6 +340,7 @@ func TestReviewLegacyScheduledFallbackFailsClosed(t *testing.T) {
 }
 
 func TestReviewerFollowUpAfterReplanKeepsBinding(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -395,6 +405,7 @@ func TestReviewerFollowUpAfterReplanKeepsBinding(t *testing.T) {
 }
 
 func TestReviewerControlledFaultAndMockLabels(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -440,6 +451,7 @@ func TestReviewerControlledFaultAndMockLabels(t *testing.T) {
 }
 
 func TestReviewerReadOnlyIntegrityEnforced(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -482,6 +494,7 @@ func TestReviewerReadOnlyIntegrityEnforced(t *testing.T) {
 }
 
 func TestResumeRejectsInvalidPersistedReviewerBinding(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		configured bool
@@ -496,6 +509,7 @@ func TestResumeRejectsInvalidPersistedReviewerBinding(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := setupRepo(t)
 			varRoot := t.TempDir()
 			eng := newTestEngine(t, repo, varRoot, &scriptedProvider{}, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
@@ -515,6 +529,7 @@ func TestResumeRejectsInvalidPersistedReviewerBinding(t *testing.T) {
 }
 
 func TestHighImpactReviewApprovalKeepsReviewerTelemetry(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -580,6 +595,7 @@ func TestHighImpactReviewApprovalKeepsReviewerTelemetry(t *testing.T) {
 }
 
 func TestHighImpactReviewTerminalRejectionKeepsReviewerTelemetry(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -628,6 +644,7 @@ func TestHighImpactReviewTerminalRejectionKeepsReviewerTelemetry(t *testing.T) {
 }
 
 func TestHighImpactReviewResumedPendingApprovalKeepsReviewerTelemetry(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		legacy bool
@@ -638,6 +655,7 @@ func TestHighImpactReviewResumedPendingApprovalKeepsReviewerTelemetry(t *testing
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repo := setupRepo(t)
 			varRoot := t.TempDir()
 			plan := standardPlan(2, 2)
@@ -718,6 +736,7 @@ func (r staticVersionRunner) Run(ctx context.Context, cmd workspace.Command) (wo
 }
 
 func TestRealProviderRunRequiresReviewerPreflight(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -772,7 +791,9 @@ func TestRealProviderRunRequiresReviewerPreflight(t *testing.T) {
 }
 
 func TestReviewerPersistedAcrossResume(t *testing.T) {
+	t.Parallel()
 	t.Run("configured reviewer binding is reused", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -807,6 +828,7 @@ func TestReviewerPersistedAcrossResume(t *testing.T) {
 	})
 
 	t.Run("unset reviewer setting is not introduced on resume", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -838,6 +860,7 @@ func TestReviewerPersistedAcrossResume(t *testing.T) {
 }
 
 func TestReviewerBindingDoesNotChangeImplementationFallback(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)

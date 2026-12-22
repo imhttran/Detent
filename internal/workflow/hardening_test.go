@@ -15,6 +15,7 @@ import (
 )
 
 func TestProviderIgnoreRulesAreAPolicyViolation(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	std := standardHandler(standardPlan(2, 2))
@@ -49,6 +50,7 @@ func TestProviderIgnoreRulesAreAPolicyViolation(t *testing.T) {
 }
 
 func TestPrintableEscapesTerminalControls(t *testing.T) {
+	t.Parallel()
 	got := printable("a\x1b[8mhidden\r\u202e\n\tb")
 	if strings.ContainsAny(got, "\x1b\r\u202e") || !strings.Contains(got, "\n\tb") {
 		t.Fatalf("got %q", got)
@@ -56,6 +58,7 @@ func TestPrintableEscapesTerminalControls(t *testing.T) {
 }
 
 func TestReleaseVerificationHonorsInfrastructurePatterns(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -70,6 +73,7 @@ func TestReleaseVerificationHonorsInfrastructurePatterns(t *testing.T) {
 }
 
 func TestPlanDependingOnAbsentSeedTaskIsRejected(t *testing.T) {
+	t.Parallel()
 	st := state.NewState("wf", "r", "mock", state.OriginMock, time.Now())
 	for _, spec := range SeedTaskSpecs(false) {
 		st.Tasks = append(st.Tasks, state.TaskState{Spec: spec})
@@ -84,6 +88,7 @@ func TestPlanDependingOnAbsentSeedTaskIsRejected(t *testing.T) {
 }
 
 func TestResumeRerunsInterruptedWarmUp(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -105,6 +110,7 @@ func TestResumeRerunsInterruptedWarmUp(t *testing.T) {
 }
 
 func TestResumeNeverRepeatsCompletedWarmUp(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -125,6 +131,7 @@ func TestResumeNeverRepeatsCompletedWarmUp(t *testing.T) {
 }
 
 func TestResumeAfterCrashRemovesProviderIgnoreRules(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	ws, err := workspace.Create(repo, t.TempDir(), "wf")
 	if err != nil {
@@ -162,6 +169,7 @@ func TestResumeAfterCrashRemovesProviderIgnoreRules(t *testing.T) {
 }
 
 func TestAwaitingMessageEscapesAgentText(t *testing.T) {
+	t.Parallel()
 	msg := (&AwaitingHumanError{Summary: "a\x1b[2J", Questions: []string{"b\rc"}}).Error()
 	failed := (&WorkflowFailedError{Reason: "c\x1b[8m"}).Error()
 	if strings.ContainsAny(msg+failed, "\x1b\r") {
@@ -170,6 +178,7 @@ func TestAwaitingMessageEscapesAgentText(t *testing.T) {
 }
 
 func TestPlantedSettingsStopTheNextProviderLaunch(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}

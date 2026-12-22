@@ -385,6 +385,7 @@ func eventCount(evs []state.Event, typ string) int {
 }
 
 func TestValidatePlan(t *testing.T) {
+	t.Parallel()
 	valid := standardPlan(2, 2)
 	if err := ValidatePlan(valid, workspace.DefaultPolicy()); err != nil {
 		t.Fatalf("valid plan rejected: %v", err)
@@ -432,6 +433,7 @@ func TestValidatePlan(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			specs := append([]state.TaskSpec{}, valid...)
 			if err := ValidatePlan(tc.mutate(specs), workspace.DefaultPolicy()); err == nil {
 				t.Fatalf("expected invalid plan")
@@ -449,6 +451,7 @@ func TestValidatePlan(t *testing.T) {
 }
 
 func TestParseFaultSpec(t *testing.T) {
+	t.Parallel()
 	valid := []string{"implementation:1:timeout", "review:2:changes_required", "documentation:3:verify_fail", "testing:1:out_of_scope"}
 	for _, raw := range valid {
 		f, err := ParseFaultSpec(raw)
@@ -468,6 +471,7 @@ func TestParseFaultSpec(t *testing.T) {
 }
 
 func TestBuildPromptTruncationAndContext(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	store := state.NewStore(t.TempDir(), "wf-prompt")
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
@@ -508,6 +512,7 @@ func TestBuildPromptTruncationAndContext(t *testing.T) {
 }
 
 func TestWorkflowSuccessApplyAndIsolation(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	fingerprintBefore, err := workspace.SourceFingerprint(repo)
@@ -560,6 +565,7 @@ func TestWorkflowSuccessApplyAndIsolation(t *testing.T) {
 }
 
 func TestWorkflowApplyAndRefusals(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -648,6 +654,7 @@ func TestWorkflowApplyAndRefusals(t *testing.T) {
 }
 
 func TestApprovalPendingNonTTYAndResume(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -700,6 +707,7 @@ func TestApprovalPendingNonTTYAndResume(t *testing.T) {
 }
 
 func TestApprovalRejectionRetryAndExhaustion(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
