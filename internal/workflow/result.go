@@ -41,13 +41,10 @@ func resultSubjectHash(res skill.Result) string {
 	arts := append([]skill.ArtifactContent{}, res.Artifacts...)
 	sort.Slice(arts, func(i, j int) bool { return arts[i].Name < arts[j].Name })
 	h := sha256.New()
-	if len(arts) > 0 {
-		for _, a := range arts {
-			fmt.Fprintf(h, "artifact\x00%s\x00%s\n", a.Name, state.Digest([]byte(a.Content)))
-		}
-	} else {
-		fmt.Fprintf(h, "status\x00%s\x00summary\x00%s\x00findings\x00%s\n", res.Status, res.Summary, strings.Join(res.Findings, "\n"))
+	for _, a := range arts {
+		fmt.Fprintf(h, "artifact\x00%s\x00%s\n", a.Name, state.Digest([]byte(a.Content)))
 	}
+	fmt.Fprintf(h, "status\x00%s\x00summary\x00%s\x00findings\x00%s\n", res.Status, res.Summary, strings.Join(res.Findings, "\n"))
 	return hex.EncodeToString(h.Sum(nil))
 }
 

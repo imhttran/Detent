@@ -115,3 +115,20 @@ func TestEmptyDiffHighImpactTaskSkipsApproval(t *testing.T) {
 		t.Fatalf("release approval must still be required")
 	}
 }
+
+func TestResultSubjectHashBindsVerdictAndArtifacts(t *testing.T) {
+	base := skill.Result{Status: "OK", Summary: "s", Findings: []string{"f"}, Artifacts: []skill.ArtifactContent{{Name: "a.md", Content: "x"}}}
+	h := resultSubjectHash(base)
+	for name, mut := range map[string]func(*skill.Result){
+		"status":   func(r *skill.Result) { r.Status = "BLOCKED" },
+		"summary":  func(r *skill.Result) { r.Summary = "other" },
+		"findings": func(r *skill.Result) { r.Findings = []string{"g"} },
+		"artifact": func(r *skill.Result) { r.Artifacts = []skill.ArtifactContent{{Name: "a.md", Content: "y"}} },
+	} {
+		r := base
+		mut(&r)
+		if resultSubjectHash(r) == h {
+			t.Fatalf("subject hash ignores %s", name)
+		}
+	}
+}
