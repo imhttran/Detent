@@ -12,17 +12,19 @@ import (
 )
 
 type AppliedRecord struct {
-	WorkflowID        string    `json:"workflow_id"`
-	DiffHash          string    `json:"diff_hash"`
-	PlanRevision      int       `json:"plan_revision"`
-	SourceFingerprint string    `json:"source_fingerprint"`
-	ApprovalAt        time.Time `json:"approval_at"`
-	AppliedAt         time.Time `json:"applied_at"`
+	WorkflowID               string    `json:"workflow_id"`
+	DiffHash                 string    `json:"diff_hash"`
+	PlanRevision             int       `json:"plan_revision"`
+	SourceFingerprint        string    `json:"source_fingerprint"`
+	AppliedSourceFingerprint string    `json:"applied_source_fingerprint,omitempty"`
+	UnrelatedSourceChanges   []string  `json:"unrelated_source_changes,omitempty"`
+	ApprovalAt               time.Time `json:"approval_at"`
+	AppliedAt                time.Time `json:"applied_at"`
 }
 
 // Apply applies the approved workspace diff to the source repository without
 // committing. It refuses when release approval is missing/stale, the workspace
-// is dirty, or the source repository changed since the workflow started.
+// is dirty, or the source repository has conflicting changes.
 func (e *Engine) Apply(id string) (*state.State, error) {
 	store := state.NewStore(e.VarRoot, id)
 	unlock, err := lockExisting(store)
@@ -36,6 +38,10 @@ func (e *Engine) Apply(id string) (*state.State, error) {
 	}
 	if st.Status != state.StatusCompleted {
 		return st, fmt.Errorf("apply: workflow %s is %s, not completed", id, st.Status)
+	}
+	baseline, err := e.loadBaseline(store, st)
+	if err != nil {
+		return st, err
 	}
 	ws, err := workspace.Open(e.RepoRoot, e.VarRoot, id, st.Baseline)
 	if err != nil {
@@ -61,16 +67,23 @@ func (e *Engine) Apply(id string) (*state.State, error) {
 		}
 		return st, fmt.Errorf("apply: release approval is stale or rejected for current diff/revision (current hash %s, revision %d)", diffHash, st.PlanRevision)
 	}
-	if err := workspace.Apply(ws, st.SourceFingerprint); err != nil {
+	report, err := workspace.ApplyChecked(ws, workspace.ApplyOptions{
+		ExpectedFingerprint: st.SourceFingerprint,
+		Baseline:            baseline,
+		Policy:              e.policy(),
+	})
+	if err != nil {
 		return st, err
 	}
 	rec := AppliedRecord{
-		WorkflowID:        id,
-		DiffHash:          diffHash,
-		PlanRevision:      st.PlanRevision,
-		SourceFingerprint: st.SourceFingerprint,
-		ApprovalAt:        approval.At,
-		AppliedAt:         e.now(),
+		WorkflowID:               id,
+		DiffHash:                 diffHash,
+		PlanRevision:             st.PlanRevision,
+		SourceFingerprint:        st.SourceFingerprint,
+		AppliedSourceFingerprint: report.AfterFingerprint,
+		UnrelatedSourceChanges:   report.UnrelatedSourceChanges,
+		ApprovalAt:               approval.At,
+		AppliedAt:                e.now(),
 	}
 	data, _ := json.MarshalIndent(rec, "", "  ")
 	data = append(data, '\n')

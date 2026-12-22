@@ -268,19 +268,22 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	if err != nil {
 		return nil, err
 	}
-	fpBefore, err := workspace.SourceFingerprint(e.RepoRoot)
+	snapshotBefore, err := workspace.SourceSnapshot(e.RepoRoot)
 	if err != nil {
 		return nil, err
 	}
+	fpBefore := snapshotBefore.Fingerprint()
 	ws, err := workspace.Create(e.RepoRoot, e.VarRoot, id)
 	if err != nil {
 		return nil, err
 	}
-	fpAfter, err := workspace.SourceFingerprint(e.RepoRoot)
+	snapshotAfter, err := workspace.SourceSnapshot(e.RepoRoot)
 	if err != nil {
+		_ = os.RemoveAll(ws.Dir)
+		_ = os.RemoveAll(ws.GitDir)
 		return nil, err
 	}
-	if fpBefore != fpAfter {
+	if fpBefore != snapshotAfter.Fingerprint() {
 		_ = os.RemoveAll(ws.Dir)
 		_ = os.RemoveAll(ws.GitDir)
 		return nil, fmt.Errorf("workflow: source repository changed while creating the isolated workspace")
@@ -293,6 +296,11 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		return nil, err
 	}
 	defer unlock()
+	if err := e.saveBaseline(store, st, snapshotBefore); err != nil {
+		_ = os.RemoveAll(ws.Dir)
+		_ = os.RemoveAll(ws.GitDir)
+		return nil, err
+	}
 	if err := store.Save(st); err != nil {
 		return nil, err
 	}
@@ -301,7 +309,11 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		return nil, err
 	}
 	defer ev.Close()
-	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, now: e.now}
+	baseline, err := e.loadBaseline(store, st)
+	if err != nil {
+		return nil, err
+	}
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, baseline: baseline, now: e.now}
 	workflowProvider := st.Provider
 	if opts.Provider == provider.ProviderClaude {
 		if b, berr := cfg.Binding(provider.ProfilePrimary); berr == nil {
@@ -482,6 +494,10 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if err != nil {
 		return st, err
 	}
+	baseline, err := e.loadBaseline(store, st)
+	if err != nil {
+		return st, err
+	}
 	ws, err := workspace.Open(e.RepoRoot, e.VarRoot, id, st.Baseline)
 	if err != nil {
 		return st, err
@@ -495,7 +511,7 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		return st, err
 	}
 	defer ev.Close()
-	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, verifier: verifier, now: e.now}
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, verifier: verifier, baseline: baseline, now: e.now}
 	resumeDetail := map[string]any{"previous_status": string(prevStatus)}
 	if recoveryMode != "" {
 		resumeDetail["recovery"] = recoveryMode
@@ -608,6 +624,7 @@ type session struct {
 	ev       *state.EventLog
 	prov     provider.TaskProvider
 	verifier Verifier
+	baseline *workspace.SourceBaseline
 	now      func() time.Time
 	auditErr error
 	recovery int

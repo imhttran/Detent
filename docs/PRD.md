@@ -62,16 +62,16 @@ The target repository is the current working directory; runtime state lives in i
 
 - Workspace creation copies non-ignored files listed by `git ls-files -co --exclude-standard`, preserves modes and symlinks, and keeps the Git directory outside the workspace copy.
 - Changed paths are checked for protected paths, declared write scope, authorized write scope, read-only integrity, and secret-like added lines before verification or execution. New ignore rules and nested Git repositories fail closed, and only the checked index is committed.
-- The target source fingerprint is checked around workspace creation, during mutating verification, and before `apply`.
+- Each workflow records an owned immutable source baseline manifest (`var/workflows/<id>/baseline.json`) with its baseline identity and workspace commit. Source changes are checked around workspace creation, during mutating verification, and before `apply`: unrelated changes outside the workflow's changed paths and protected paths are allowed and recorded, while overlapping or protected changes fail closed.
 - Provider subprocesses use allowlisted environments; outputs and errors are redacted for secrets and token-shaped values.
 - Verification commands run under `/usr/bin/sandbox-exec` on macOS with a cleared cache-isolated environment, process-group cancellation, timeout, and targeted denials for network, keychain, Apple events, Ollama port, reads under `/Users`/`/Volumes`, and writes outside workspace/cache/temp.
 
 ### FR-6 Verification and release
 
-- Every mutating task runs configured `format` (if any), policy checks, configured `verify`, and source-fingerprint checks; failures roll back and feed retry/fallback logic.
+- Every mutating task runs configured `format` (if any), policy checks, configured `verify`, and baseline source-conflict checks; failures roll back and feed retry/fallback logic.
 - Read-only tasks are verified to leave the workspace clean.
 - Release runs configured `verify_all`, then requires human approval of the cumulative diff hash.
-- `apply` checks completed status, release approval binding, clean workspace, and source fingerprint before applying the cumulative diff with `git apply`; it never commits.
+- `apply` checks completed status, release approval binding, clean workspace, and baseline source conflicts before applying the cumulative diff with `git apply`; unrelated source changes are allowed when the patch applies cleanly, while overlapping/protected changes or patch conflicts reject apply and require a fresh workflow and review. Apply uses non-blocking per-path locks for its changed paths rather than a repository-wide lock, and never commits.
 
 ### FR-7 Retry, fallback, rollback, replanning, and recovery
 
@@ -120,7 +120,7 @@ Package responsibilities:
 - `internal/config`: strict target config loading and validation.
 - `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier. The engine is split by responsibility: `lifecycle.go` (run/resume and scheduling), `attempt.go` (attempt execution and fault injection), `result.go` (result gating, verification, failure handling, replanning), `checkpoint.go` (approvals, clarifications, recovery, stop).
 - `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
-- `internal/workspace`: workspace copy, Git checkpoints/apply, policy, secret scan, sandbox/exec runner, probes.
+- `internal/workspace`: workspace copy, baseline snapshots, Git checkpoints/conflict-aware apply, policy, secret scan, sandbox/exec runner, probes.
 - `internal/state`: atomic state, event log, artifacts, metrics.
 - `internal/skill`: canonical lifecycle skill loading, strict result validation, JSON schema generation.
 
@@ -129,6 +129,6 @@ Package responsibilities:
 - `/usr/bin/sandbox-exec` is macOS-only and deprecated; non-macOS hosts cannot run real verification sandboxing.
 - Workspace copies are not OS security boundaries; provider tool restrictions and preflight are part of the boundary.
 - The sandbox allows by default with targeted denials; system files, shared temp directories, other loopback services, and ignored workspace paths have documented limits.
-- Local state is not tamper-evident beyond local files; a per-workflow file lock enforces one writer per host.
+- Local state is not tamper-evident beyond local files; a per-workflow file lock and path-scoped apply locks enforce one writer per workflow and serialize overlapping applies per host, without a repository-wide lock.
 - Target verification commands are trusted operator configuration; a target config can weaken its own verification if the operator configures weak commands.
 - Real-provider execution depends on local CLIs, authentication, and quota; CI and deterministic tests use the mock provider and injected verifiers.

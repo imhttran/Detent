@@ -490,6 +490,23 @@ func (w *Workspace) StagedScanDiff() ([]byte, error) {
 	return []byte(out), nil
 }
 
+// ChangedPaths returns changed paths from the workspace baseline to the
+// current working tree (including staged changes), without rename detection.
+func (w *Workspace) ChangedPaths() ([]string, error) {
+	out, err := w.git("diff", "--name-only", "--no-renames", "-z", w.Baseline)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" {
+			paths = append(paths, filepath.ToSlash(p))
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
 // CumulativeDiff returns the baseline-to-HEAD patch.
 func (w *Workspace) CumulativeDiff() ([]byte, error) {
 	out, err := w.git("diff", "--binary", "--no-renames", "--no-color", w.Baseline, "HEAD")
@@ -536,76 +553,163 @@ func DiffHash(diff []byte) string {
 // SourceFingerprint hashes all non-ignored working-tree files and symlinks in
 // the source repository.
 func SourceFingerprint(repoRoot string) (string, error) {
-	files, err := listSourceFiles(repoRoot)
+	snapshot, err := SourceSnapshot(repoRoot)
 	if err != nil {
 		return "", fmt.Errorf("fingerprint: %w", err)
 	}
-	h := sha256.New()
-	for _, rel := range files {
-		full := filepath.Join(repoRoot, filepath.FromSlash(rel))
-		info, err := os.Lstat(full)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return "", fmt.Errorf("fingerprint: stat %s: %w", rel, err)
-		}
-		fmt.Fprintf(h, "path\x00%s\x00", rel)
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			target, err := os.Readlink(full)
-			if err != nil {
-				return "", fmt.Errorf("fingerprint: readlink %s: %w", rel, err)
-			}
-			fmt.Fprintf(h, "link\x00%s\x00", target)
-		case info.Mode().IsRegular():
-			data, err := os.ReadFile(full)
-			if err != nil {
-				return "", fmt.Errorf("fingerprint: read %s: %w", rel, err)
-			}
-			sum := sha256.Sum256(data)
-			fmt.Fprintf(h, "file\x00%o\x00%d\x00%s\x00", info.Mode().Perm(), len(data), hex.EncodeToString(sum[:]))
-		default:
-			fmt.Fprintf(h, "other\x00%o\x00", info.Mode())
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return snapshot.Fingerprint(), nil
+}
+
+// ApplyOptions configures an apply operation. A nil Baseline selects legacy
+// strict whole-tree fingerprint checking; a non-nil Baseline enables per-path
+// conflict detection against the isolated baseline snapshot.
+type ApplyOptions struct {
+	ExpectedFingerprint string
+	Baseline            *SourceBaseline
+	Policy              Policy
+}
+
+// ApplyReport describes the source state observed during apply.
+type ApplyReport struct {
+	BeforeFingerprint      string
+	AfterFingerprint       string
+	ChangedPaths           []string
+	UnrelatedSourceChanges []string
 }
 
 // Apply applies the baseline-to-HEAD patch to the source repository without
-// committing or staging. It refuses when the source has changed since start.
+// committing or staging. It refuses when the source has conflicting changes.
 func Apply(w *Workspace, expectedFingerprint string) error {
+	_, err := ApplyChecked(w, ApplyOptions{ExpectedFingerprint: expectedFingerprint})
+	return err
+}
+
+// ApplyChecked applies the baseline-to-HEAD patch without committing or
+// staging. In baseline mode it allows source changes on paths unrelated to the
+// workflow diff, rejects overlapping or protected-path changes, and holds only
+// per-path locks for the paths being applied.
+func ApplyChecked(w *Workspace, opts ApplyOptions) (ApplyReport, error) {
+	var report ApplyReport
 	if err := checkTopLevel(w.RepoRoot); err != nil {
-		return err
+		return report, err
 	}
-	current, err := SourceFingerprint(w.RepoRoot)
+	changedPaths, err := w.ChangedPaths()
 	if err != nil {
-		return err
+		return report, err
 	}
-	if expectedFingerprint != "" && current != expectedFingerprint {
-		return fmt.Errorf("apply: source repository changed since workflow start; refusing to apply")
+	report.ChangedPaths = changedPaths
+	policy := opts.Policy
+	if len(policy.Protected) == 0 {
+		policy = DefaultPolicy()
 	}
+	var baseline *Snapshot
+	if opts.Baseline != nil {
+		if err := opts.Baseline.Validate(w.ID, opts.ExpectedFingerprint, w.Baseline); err != nil {
+			return report, fmt.Errorf("apply: %w", err)
+		}
+		snapshot := opts.Baseline.Snapshot()
+		baseline = &snapshot
+	} else if opts.ExpectedFingerprint == "" {
+		return report, fmt.Errorf("apply: missing source baseline identity; refusing to apply")
+	}
+	workflowKeys := make(map[string]struct{}, len(changedPaths))
+	for _, p := range changedPaths {
+		workflowKeys[PathKey(p)] = struct{}{}
+	}
+	checkSource := func() (Snapshot, []string, error) {
+		current, err := SourceSnapshot(w.RepoRoot)
+		if err != nil {
+			return Snapshot{}, nil, err
+		}
+		if baseline == nil {
+			if current.Fingerprint() != opts.ExpectedFingerprint {
+				return Snapshot{}, nil, fmt.Errorf("apply: source repository changed since workflow start; refusing to apply")
+			}
+			return current, nil, nil
+		}
+		changed := baseline.ChangedPaths(current)
+		var conflicts []string
+		for _, p := range changed {
+			if _, hit := workflowKeys[PathKey(p)]; hit || policy.IsProtectedPath(p) {
+				conflicts = append(conflicts, p)
+			}
+		}
+		sort.Strings(conflicts)
+		if len(conflicts) > 0 {
+			return Snapshot{}, nil, fmt.Errorf("apply: source repository has conflicting changes since workflow baseline in %s; refusing to apply; start a fresh workflow and review against the updated source", strings.Join(conflicts, ", "))
+		}
+		return current, changed, nil
+	}
+	current, changed, err := checkSource()
+	if err != nil {
+		return report, err
+	}
+	report.UnrelatedSourceChanges = changed
+	unlock, err := LockPaths(w.VarRoot, changedPaths)
+	if err != nil {
+		return report, fmt.Errorf("apply: %w", err)
+	}
+	defer unlock()
+	current, changed, err = checkSource()
+	if err != nil {
+		return report, err
+	}
+	report.UnrelatedSourceChanges = changed
+	report.BeforeFingerprint = current.Fingerprint()
 	patch, err := w.CumulativeDiff()
 	if err != nil {
-		return err
+		return report, err
 	}
 	if len(bytes.TrimSpace(patch)) == 0 {
-		return nil
+		report.AfterFingerprint = report.BeforeFingerprint
+		return report, nil
 	}
 	if err := gitApply(w.RepoRoot, patch, true); err != nil {
-		return fmt.Errorf("apply: patch does not apply cleanly: %w", err)
+		if baseline != nil {
+			return report, fmt.Errorf("apply: patch does not apply cleanly to current source: %w; start a fresh workflow and review against the updated source", err)
+		}
+		return report, fmt.Errorf("apply: patch does not apply cleanly: %w", err)
 	}
 	if err := gitApply(w.RepoRoot, patch, false); err != nil {
-		return fmt.Errorf("apply: git apply failed: %w", err)
+		return report, fmt.Errorf("apply: git apply failed: %w", err)
 	}
-	return nil
+	if err := gitApplyReverseCheck(w.RepoRoot, patch); err != nil {
+		return report, fmt.Errorf("apply: applied patch failed post-apply verification: %w; inspect the repository before retrying", err)
+	}
+	post, err := SourceSnapshot(w.RepoRoot)
+	if err != nil {
+		return report, fmt.Errorf("apply: verify source after apply: %w", err)
+	}
+	report.AfterFingerprint = post.Fingerprint()
+	var unexpected []string
+	for _, p := range current.ChangedPaths(post) {
+		// Unrelated changes may be produced concurrently by another workflow;
+		// protected paths are never within this workflow's patch.
+		if policy.IsProtectedPath(p) {
+			unexpected = append(unexpected, p)
+		}
+	}
+	sort.Strings(unexpected)
+	if len(unexpected) > 0 {
+		return report, fmt.Errorf("apply: protected source paths changed concurrently during apply: %s; applied state is unverified; inspect the repository before retrying", strings.Join(unexpected, ", "))
+	}
+	return report, nil
 }
 
 func gitApply(repoRoot string, patch []byte, checkOnly bool) error {
-	args := []string{"-C", repoRoot, "apply", "--whitespace=nowarn", "--binary"}
 	if checkOnly {
-		args = append(args, "--check")
+		return gitApplyWithFlags(repoRoot, patch, "--check")
 	}
+	return gitApplyWithFlags(repoRoot, patch)
+}
+
+func gitApplyReverseCheck(repoRoot string, patch []byte) error {
+	return gitApplyWithFlags(repoRoot, patch, "--reverse", "--check")
+}
+
+func gitApplyWithFlags(repoRoot string, patch []byte, flags ...string) error {
+	args := []string{"-C", repoRoot, "apply", "--whitespace=nowarn", "--binary"}
+	args = append(args, flags...)
 	args = append(args, "-")
 	cmd := exec.Command("git", args...)
 	cmd.Env = gitBaseEnv()
