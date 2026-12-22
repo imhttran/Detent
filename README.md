@@ -279,7 +279,7 @@ Approval checkpoints are always required for:
 | ---------- | --------------------------------------------------------------------------------------------------------------------- |
 | `design`   | Architecture result artifact hash                                                                                     |
 | `plan`     | SHA-256 digest of the normalized task graph, once per plan revision                                                   |
-| `task`     | For a `high_impact` read-only task, its result artifact hash; for a `high_impact` mutating task, its staged diff hash |
+| `task`     | For a `high_impact` read-only task, a hash of its status, summary, findings, and artifacts; for a `high_impact` mutating task, its staged diff hash |
 | `release`  | SHA-256 hash of the cumulative baseline-to-HEAD workspace diff                                                        |
 
 Every decision binds to workflow ID, plan revision, checkpoint kind, subject hash, and task where present. After a replan, a `task` checkpoint with the same task and an identical subject hash as an earlier approval is not prompted again: the engine records a new approval at the current revision (actor `engine`, with an `approval` event `channel: reuse`). A high-impact mutating task with an empty diff skips its `task` checkpoint (`approval` event `skipped`). A later rejection of the same subject blocks reuse; `design`, `plan`, and `release` are never reused or skipped (D18). Stale subjects or old revisions are rejected; rejection with feedback reruns the producing task within its attempt budget and exhausting the budget fails the workflow. Out-of-scope edits are policy violations, never approval candidates.
