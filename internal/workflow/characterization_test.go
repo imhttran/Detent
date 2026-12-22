@@ -359,7 +359,7 @@ func TestGoldenTraces(t *testing.T) {
 			s := newScn(t, standardPlan(2, 2))
 			s.wrap(func(req provider.Request) (provider.Response, error, bool) {
 				if req.TaskKey == "impl" {
-					_ = os.WriteFile(filepath.Join(s.repo, "EXTERNAL.txt"), []byte("changed\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(s.repo, "README.md"), []byte("conflicting external change\n"), 0o644)
 				}
 				return provider.Response{}, nil, false
 			})

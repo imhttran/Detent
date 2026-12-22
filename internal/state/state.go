@@ -24,6 +24,10 @@ const (
 	StatusCompleted     Status = "completed"
 )
 
+// StateVersion is the current state schema version. Version 1 records predate
+// isolated baseline snapshots and retain strict whole-tree fingerprint checks.
+const StateVersion = 2
+
 type TaskStatus string
 
 const (
@@ -158,8 +162,10 @@ type State struct {
 	Origin             string `json:"origin"`
 	Status             Status `json:"status"`
 	PlanRevision       int    `json:"plan_revision"`
-	SourceFingerprint  string `json:"source_fingerprint"`
-	Baseline           string `json:"baseline,omitempty"`
+	// SourceFingerprint is the SHA-256 identity of the immutable source
+	// baseline manifest captured when the workflow started.
+	SourceFingerprint string `json:"source_fingerprint"`
+	Baseline          string `json:"baseline,omitempty"`
 	// WarmPending is true until warm-up and baseline pass, before any dispatch.
 	WarmPending bool `json:"warm_pending,omitempty"`
 	// IgnoreBefore snapshots .gitignore files while a mutating task runs.
@@ -183,7 +189,7 @@ type State struct {
 
 func NewState(id, request, provider, origin string, now time.Time) *State {
 	return &State{
-		Version:        1,
+		Version:        StateVersion,
 		ID:             id,
 		Request:        request,
 		Provider:       provider,

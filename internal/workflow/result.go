@@ -507,18 +507,31 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 	if len(violations) > 0 {
 		return s.policyViolation(ctx, task, info, violations)
 	}
-	currentFP, err := workspace.SourceFingerprint(s.e.RepoRoot)
+	changed, conflicts, strict, err := s.checkSourceState()
 	if err != nil {
 		return err
 	}
-	if currentFP != s.st.SourceFingerprint {
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "violation", info.origin, map[string]any{
+	if strict || len(conflicts) > 0 {
+		detail := map[string]any{
 			"violations": []workspace.PolicyViolation{{Kind: "source_repository_changed", Detail: "source repository changed during task execution"}},
-		})
+		}
+		if len(conflicts) > 0 {
+			detail["conflicting_paths"] = conflicts
+		}
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "violation", info.origin, detail)
 		_ = s.rollbackWorkspace(task, info.attempt, info.origin, "source_repository_changed")
+		reasonDetail := map[string]any{"reason": "source repository changed"}
+		if len(conflicts) > 0 {
+			reasonDetail["conflicting_paths"] = conflicts
+		}
 		return s.failUnrecoverable(task, info, "source repository changed", "policy_violation",
-			map[string]any{"reason": "source repository changed"},
+			reasonDetail,
 			"policy violation: source repository changed during task "+task.Spec.Key)
+	}
+	if len(changed) > 0 {
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "source_diverged", info.origin, map[string]any{
+			"changed_paths": changed,
+		})
 	}
 	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
 		return err
