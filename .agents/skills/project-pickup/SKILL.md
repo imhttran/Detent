@@ -102,7 +102,7 @@ Preview mode never claims. Resume mode validates an existing active claim instea
 - Run targeted tests first, then the complete gates for the final tree. Do not use `--no-verify` or bypass hooks, CI, or sandbox restrictions.
 - If a check fails, fix the root cause and rerun within bounded retries (see **Handle failures**). Never bypass a failed check or report a check as passed unless it actually ran and passed. Label mock and controlled runs honestly.
 - Record exact commands, results, and the commit SHA tested. Results for an older head do not count after a new commit.
-- Independent review and remediation follow D17 in `docs/DECISIONS.md`; do not restate its rules here. Never weaken verification gates to end a review loop, and record nonblocking findings in the pull request.
+- Independent review and remediation follow D17 in `docs/DECISIONS.md`, including where nonblocking findings are recorded; do not restate its rules here. Never weaken verification gates to end a review loop.
 
 ## Submit
 
@@ -118,7 +118,7 @@ Preview mode never claims. Resume mode validates an existing active claim instea
 Classify every failure:
 
 - **Transient:** GitHub API or network errors, rate limits, 5xx responses, temporary push or CI service errors. Retry with bounded backoff, for example at most three attempts, honoring rate-limit and retry-after responses. Never retry indefinitely.
-- **Implementation:** test, build, lint, or verification failures, invalid edits, or blocking review findings (D17; remediation cycles are capped by D17). Nonblocking review findings are not implementation failures: record them and do not remediate or retry for them. Fix the root cause and retry within a bounded budget (default two attempts for implementation failures; never silently raise it). Never bypass checks to make a failure disappear.
+- **Implementation:** test, build, lint, or verification failures, invalid edits, or review findings that D17 in `docs/DECISIONS.md` classifies as blocking; all other review handling follows D17. Fix the root cause and retry within a bounded budget (default two attempts for implementation failures; never silently raise it). Never bypass checks to make a failure disappear.
 - **Genuine blocker:** missing or insufficient authentication or permissions, ambiguous project metadata or ownership, unavailable dependency, governance or security or scope decision, branch-protection or merge restriction, conflicting worktree or branch, incomplete paginated results, or a repeated deterministic failure after bounded attempts.
 
 When a claimed issue fails or is blocked:

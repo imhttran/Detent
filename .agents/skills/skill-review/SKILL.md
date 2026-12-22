@@ -10,7 +10,7 @@ Operator skill (manually invoked, read-only) for reviewing one agent skill or a 
 
 ## Inputs, output, and boundaries
 
-- Inputs: one or more target `SKILL.md` files (a single skill or a related skill set), the skill repository's governing policies, and referenced related skills or artifacts.
+- Inputs: one or more target `SKILL.md` files (a single skill or a related skill set), the skill repository's governing policies (for Detent: `AGENTS.md`, `.agents/skills/CONTRACT.md`, and `docs/DECISIONS.md` including D17), and referenced related skills or artifacts.
 - Prerequisites: read-only access to the target and governing policies. No network access, provider credentials, external services, or command execution is required.
 - Output: a concise Markdown report with a summary, findings, behavioral validation results, known limitations, recommended next steps, and one verdict if the review is complete. Otherwise, report the blocking limitation without a verdict. Do not use Detent's orchestrated lifecycle JSON result contract.
 - Boundary: remain strictly read-only; never edit the target, this skill, related files, or repository state. Stop when the requested review is complete or a genuine blocker prevents it, and report the blocker honestly.
