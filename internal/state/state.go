@@ -302,6 +302,18 @@ func (s *State) FindApproval(kind, task, subjectHash string, revision int) *Appr
 	return found
 }
 
+// LatestTaskApproval returns the most recent decision for a task subject
+// across all plan revisions.
+func (s *State) LatestTaskApproval(task, subjectHash string) *Approval {
+	for i := len(s.Approvals) - 1; i >= 0; i-- {
+		a := s.Approvals[i]
+		if a.Kind == ApprovalTask && a.Task == task && a.SubjectHash == subjectHash {
+			return &a
+		}
+	}
+	return nil
+}
+
 func (s *State) LatestApproval(kind, task string) *Approval {
 	var found *Approval
 	for i := range s.Approvals {

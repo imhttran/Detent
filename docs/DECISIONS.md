@@ -22,7 +22,8 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D16 | Skill-only GitHub Project pickup workflow (Phase 1)                                       | Accepted (implemented)                                       |
 | D17 | Bounded independent review and remediation                                                | Accepted (implemented)                                       |
 | D18 | Configurable independent review provider binding                                          | Accepted (implemented)                                       |
-| D19 | Isolated per-workflow source baselines and path-scoped apply concurrency                  | Accepted (implemented)                                       |
+| D19 | Task approval reuse and empty-diff skip                                                   | Accepted (implemented)                                       |
+| D20 | Isolated per-workflow source baselines and path-scoped apply concurrency                  | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -54,7 +55,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 ## D5: Git-backed workspace copy and approved apply
 
-- **Decision:** Create `var/workspaces/<id>` by copying files listed by `git ls-files -co --exclude-standard` (skipping deleted files, preserving modes and symlinks), keeping the Git directory at `var/workspaces/<id>.git`, and running engine Git commands with hooks disabled. Commit a baseline and per-task checkpoints; compute diffs and rollbacks there. After release approval, `apply` applies the baseline-to-HEAD diff to the target with `git apply` without committing after checking baseline conflicts under D19.
+- **Decision:** Create `var/workspaces/<id>` by copying files listed by `git ls-files -co --exclude-standard` (skipping deleted files, preserving modes and symlinks), keeping the Git directory at `var/workspaces/<id>.git`, and running engine Git commands with hooks disabled. Commit a baseline and per-task checkpoints; compute diffs and rollbacks there. After release approval, `apply` applies the baseline-to-HEAD diff to the target with `git apply` without committing after checking baseline conflicts under D20.
 - **Rationale:** Copy plus local Git preserves uncommitted user changes and avoids worktree registration complexity.
 - **Consequences:** Workspace copies are not OS security boundaries; rollback discards uncommitted workspace changes since the last checkpoint by design.
 
@@ -66,7 +67,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 
 ## D7: Engine-owned verification and policy gates
 
-- **Decision:** Detent owns entry/exit gates: dependency completion, plan validation, strict result validation, status rules, read-only integrity, write-scope/authorized-scope/protected-path/secret checks, source baseline conflict checks (D19), approvals, review status, and release readiness. Verification runs configured argv commands under sandbox-exec with a cleared environment, timeout, and process-group cancellation. Infrastructure failures are runner errors or configured output patterns and fail without retry/fallback.
+- **Decision:** Detent owns entry/exit gates: dependency completion, plan validation, strict result validation, status rules, read-only integrity, write-scope/authorized-scope/protected-path/secret checks, source baseline conflict checks (D20), approvals, review status, and release readiness. Verification runs configured argv commands under sandbox-exec with a cleared environment, timeout, and process-group cancellation. Infrastructure failures are runner errors or configured output patterns and fail without retry/fallback.
 - **Rationale:** Deterministic gates are auditable and keep agents from selecting or bypassing commands.
 - **Consequences:** Real verification requires macOS and the target's configured toolchain. A sandbox/profile failure stops work and returns to the operator.
 
@@ -147,7 +148,16 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Rationale:** A separately bound reviewer identity reduces correlated model errors while reusing existing provider, preflight, isolation, retry, approval, and telemetry mechanisms without adding a new provider or telemetry subsystem.
 - **Consequences:** Configured reviewer identities require their own preflight records; preflight and resume fail closed if the reviewer profile is stale or unavailable. Workflows that started without reviewer settings keep primary routing on resume even if configuration later adds a reviewer. Reviewer independence is advisory accounting based on configured bindings, not an enforced guarantee of model independence; operators remain responsible for choosing distinct providers/models. Same-model review is labeled not independent rather than rejected, preserving existing behavior when reviewer settings are unset.
 
-## D19: Isolated per-workflow source baselines and path-scoped apply concurrency
+## D19: Task approval reuse and empty-diff skip
+
+- **Context:** After replanning, unchanged work re-requested approval, and high-impact mutating tasks that changed nothing still prompted for an empty diff (issue #2).
+- **Decision:** Only the `task` checkpoint is relaxed; `design`, `plan`, and `release` approvals are never reused or skipped.
+    - **Reuse:** a `task` approval is reused only when the task key and subject hash (staged diff hash, or for a read-only task a hash of its status, summary, findings, and artifact contents) are identical to the most recent decision for that task and subject across any plan revision, and that decision is an approval. A later rejection of the same subject blocks reuse. Reuse appends a new approval at the current plan revision with actor `engine` and feedback naming the source revision, and emits an `approval` event with `channel: reuse` and `reused_from_revision`, so revision binding and audit history stay explicit. A changed subject always requires a fresh human decision.
+    - **Empty diff:** a high-impact mutating task whose staged diff is empty records a `skipped` approval event (`reason: empty_diff`) and checkpoints without a prompt, because there is nothing to approve. Policy, verification, and source-fingerprint checks still run first; stale-diff rejection is unchanged.
+- **Rationale:** Removes redundant prompts without weakening the binding to workflow, revision, checkpoint kind, subject hash, and task, and without a configurable policy surface (configurable policies remain deferred, D12).
+- **Consequences:** The approval list can contain engine-actor entries; consumers must not assume every approval is human. Release approval and `apply` binding are unchanged.
+
+## D20: Isolated per-workflow source baselines and path-scoped apply concurrency
 
 - **Context:** Whole-tree source fingerprint checks failed every workflow whenever any source file changed, including unrelated changes, while allowing concurrent applies without conflict detection risked overlapping or stale patches. A repository-wide lock would block unrelated workflows.
 - **Decision:** Each workflow records an owned `baseline.json` under `var/workflows/<id>/` containing the immutable source snapshot manifest (path, kind, mode, size, digest, or symlink target), its SHA-256 identity (the existing `source_fingerprint`), and its workspace baseline commit. New state records use schema version 2 and require the record; version 1 records without a manifest keep strict whole-tree fingerprint checks. Concurrent workflows own separate baselines and workspaces and retain only their per-workflow lock. During mutating verification, source changes are allowed when every changed path is outside the workflow's changed paths and is not protected by policy; a `source_diverged` policy event records allowed divergence, while overlapping or protected changes fail the task closed with conflict paths. At apply, the current source is compared with the baseline manifest: changes overlapping the workflow's changed paths or protected paths, or a patch that no longer applies cleanly, reject apply with an actionable fresh-workflow/review error; unrelated changes are allowed when the patch applies cleanly. Apply takes non-blocking advisory locks only for the paths in its diff under `var/locks/paths` (case-folded hashes), so disjoint workflows proceed concurrently while overlapping applies fail closed. Missing, corrupt, mismatched-owner, or mismatched-identity baseline records fail closed.

@@ -58,13 +58,10 @@ func resultSubjectHash(res skill.Result) string {
 	arts := append([]skill.ArtifactContent{}, res.Artifacts...)
 	sort.Slice(arts, func(i, j int) bool { return arts[i].Name < arts[j].Name })
 	h := sha256.New()
-	if len(arts) > 0 {
-		for _, a := range arts {
-			fmt.Fprintf(h, "artifact\x00%s\x00%s\n", a.Name, state.Digest([]byte(a.Content)))
-		}
-	} else {
-		fmt.Fprintf(h, "status\x00%s\x00summary\x00%s\x00findings\x00%s\n", res.Status, res.Summary, strings.Join(res.Findings, "\n"))
+	for _, a := range arts {
+		fmt.Fprintf(h, "artifact\x00%s\x00%s\n", a.Name, state.Digest([]byte(a.Content)))
 	}
+	fmt.Fprintf(h, "status\x00%s\x00summary\x00%s\x00findings\x00%s\n", res.Status, res.Summary, strings.Join(res.Findings, "\n"))
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -542,7 +539,11 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 	if err := s.save(); err != nil {
 		return err
 	}
-	if task.Spec.HighImpact {
+	if task.Spec.HighImpact && len(diff) == 0 {
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventApproval, "skipped", "", map[string]any{
+			"kind": state.ApprovalTask, "revision": s.st.PlanRevision, "reason": "empty_diff",
+		})
+	} else if task.Spec.HighImpact {
 		subject := workspace.DiffHash(diff)
 		summary := fmt.Sprintf("Approve high-impact mutating task %q staged diff (sha256 %s, plan revision %d).", task.Spec.Key, subject, s.st.PlanRevision)
 		return s.approvalGate(ctx, task, info, state.ApprovalTask, subject, summary)
