@@ -73,13 +73,13 @@ Severity definitions:
 - **P2:** Maintainability, efficiency, or completeness issue.
 - **P3:** Minor clarity or consistency issue.
 
-P0 and P1 findings are blocking; P2 and P3 findings are nonblocking. If no confirmed findings exist, state `No findings.`
+Blocking status follows D17 in `docs/DECISIONS.md`: P0 and P1 block; P2 blocks only with recorded evidence of material impact on correctness, security, reliability, or acceptance criteria; P3 does not block unless evidence establishes material impact. State each finding's blocking status. If no confirmed findings exist, state `No findings.`
 
 ## Verdict and report
 
 Return a concise Markdown report containing:
 
-- **Summary:** verdict; target skill(s) and revision (commit or branch if available); reviewer provenance and whether the review is independent or self-review; concise rationale.
+- **Summary:** verdict; target skill(s) and reviewed commit (full SHA where available); review scope (full, or follow-up limited per D17) and remediation status of prior findings; reviewer provenance and whether the review is independent or self-review; concise rationale.
 - **Findings:** ordered by severity, in the format above, or `No findings.`
 - **Behavioral validation results:** scenario, applicability, method (`observed` read-only inspection or `simulated` trace), and result; list skipped scenarios with reasons.
 - **Known limitations:** incomplete evidence, unavailable tools or access, unverifiable assumptions, and out-of-scope behavior.
@@ -88,10 +88,10 @@ Return a concise Markdown report containing:
 Verdict:
 
 - `PASS`: No unresolved findings.
-- `PASS_WITH_FINDINGS`: Only nonblocking P2 or P3 findings remain.
-- `FAIL`: One or more unresolved blocking P0 or P1 findings remain.
+- `PASS_WITH_FINDINGS`: No blocking findings remain; this satisfies the review gate. Only nonblocking findings remain.
+- `FAIL`: One or more unresolved blocking findings remain.
 
-P0 and P1 findings block a passing verdict. If the review cannot be completed because the target is unreadable or required evidence is unavailable, stop without issuing a verdict and report the blocking limitation; never substitute `PASS`.
+Blocking findings prevent a passing verdict. If the review cannot be completed because the target is unreadable or required evidence is unavailable, stop without issuing a verdict and report the blocking limitation; never substitute `PASS`.
 
 ## Independence and operating rules
 

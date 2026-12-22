@@ -19,6 +19,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D13 | Workspace hardening against target and agent content                                      | Accepted (implemented)                                       |
 | D14 | macOS verification runs locally; macOS CI is on demand and for releases                   | Accepted (implemented)                                       |
 | D16 | Skill-only GitHub Project pickup workflow (Phase 1)                                       | Accepted (implemented)                                       |
+| D17 | Bounded independent review and remediation                                                | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -120,3 +121,18 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Decision:** Add `.agents/skills/project-pickup/SKILL.md` and its `.claude/skills/project-pickup` relative symlink as a manually invoked operator skill (`disable-model-invocation: true`) with Preview, Pickup, and Resume modes. It discovers the repository-linked GitHub Project and its field, status, and priority identifiers at runtime, selects one eligible `Ready` issue deterministically (priority, oldest creation date, then issue number), revalidates and claims it with project status `In progress` plus assignment, works in an isolated branch and worktree using the existing lifecycle skills and verification gates, and opens a linked pull request with project status `In review`. It does not add engine code, a scheduler, polling, a dispatcher, or GitHub Project configuration changes; claiming is not atomic across concurrent agents.
 - **Rationale:** Delivers Phase 1 backlog pickup with existing GitHub authentication and repository gates while keeping orchestration deterministic and the change surface small.
 - **Consequences:** Concurrent invocations can race between revalidation and claim; operators must handle blocked escalation manually because the project has no blocked status option; priority may require the issue-body fallback while the project Priority field is unset; engine-level GitHub integration remains deferred (D12).
+
+## D17: Bounded independent review and remediation
+
+- **Context:** Review loops that aim for zero findings instead of zero blocking findings multiplied review, push, verification, and CI cycles (PR #41 needed four independent reviews and four remediation pushes, several triggered by P3 findings).
+- **Decision:** This decision is the single authoritative review-termination policy; skills and workflows reference it and do not restate it.
+    - **Initial review:** one full independent review of the initial implementation at a recorded commit.
+    - **Blocking findings:** P0 and P1 always block. P2 blocks only when the reviewer records evidence that it materially affects correctness, security, reliability, or the issue's acceptance criteria. P3 never blocks unless evidence establishes material impact, which makes it P2 or higher. Findings that are not blocking are nonblocking.
+    - **Disposition:** `PASS` (no findings), `PASS_WITH_FINDINGS` (no blocking findings remain; this satisfies the review gate), or `FAIL` (blocking findings remain). Nonblocking findings are recorded in the review record and the pull request and become follow-up issues when worth tracking; they trigger no remediation cycle.
+    - **Follow-up reviews:** limited to the remediation diff, its affected dependencies, and potential regressions. A broader review is allowed only when remediation materially changes the implementation scope, and the record states why.
+    - **Remediation budget:** at most two automatic remediation cycles (remediate, verify, follow-up review). Blocking findings that remain after the second cycle escalate to the operator; agents do not self-approve or continue.
+    - **No repeats:** do not repeat an independent review on an unchanged commit unless the previous review failed operationally or produced invalid evidence, recorded as such.
+    - **Review record:** reviewed commit (full SHA), reviewer provenance and independence, findings with severity and blocking status, remediation status per finding, and final disposition.
+    - **Unchanged:** reviewer independence, `make verify`, `make verify-macos`, CI, approvals, security checks, the lifecycle JSON result contract, and engine retry budgets (D8). Lifecycle `review` maps `CHANGES_REQUIRED` and `BLOCKING`/`BLOCKER`/`MANDATORY` findings to blocking findings and `APPROVED` to no blocking findings; its statuses do not change.
+- **Rationale:** Bounds time, tokens, and verification cost while keeping every material defect, security issue, and acceptance gap blocking.
+- **Consequences:** `skill-review` verdict and severity rules follow this decision; a nonblocking finding is never grounds to rerun review or hold a pull request. Operators decide escalated cases.
