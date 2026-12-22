@@ -222,23 +222,23 @@ func ComputeMetrics(events []Event) Metrics {
 				if m, ok := e.Detail["model"].(string); ok && m != "" {
 					a.models[m]++
 				}
-				if skill, ok := e.Detail["skill"].(string); ok {
-					if skill != "review" {
-						delete(a.reviews, e.Task)
-					} else {
-						a.reviews[e.Task] = true
-						a.revAttempts++
-						if e.Origin != "" {
-							a.revOrigins[e.Origin]++
-						}
-						if p, ok := e.Detail["provider"].(string); ok && p != "" {
-							a.revProviders[p]++
-						}
-						if m, ok := e.Detail["model"].(string); ok && m != "" {
-							a.revModels[m]++
-						}
-					}
+			}
+			if detailString(e, "skill") == "review" {
+				a.reviews[e.Task] = true
+				a.revAttempts++
+				if e.Origin != "" {
+					a.revOrigins[e.Origin]++
 				}
+				if p := detailString(e, "provider"); p != "" {
+					a.revProviders[p]++
+				}
+				if m := detailString(e, "model"); m != "" {
+					a.revModels[m]++
+				}
+			} else {
+				// A reused task key is no longer a review when a task_started
+				// event lacks or disagrees with the optional skill detail.
+				delete(a.reviews, e.Task)
 			}
 		case EventTaskCompleted:
 			if e.Task != "" {

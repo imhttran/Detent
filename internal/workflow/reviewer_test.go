@@ -579,6 +579,136 @@ func TestHighImpactReviewApprovalKeepsReviewerTelemetry(t *testing.T) {
 	}
 }
 
+func TestHighImpactReviewTerminalRejectionKeepsReviewerTelemetry(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	plan := standardPlan(2, 2)
+	for i := range plan {
+		if plan[i].Skill == "review" {
+			plan[i].HighImpact = true
+			plan[i].MaxAttempts = 1
+		}
+	}
+	prov := &scriptedProvider{fn: standardWithDuration(plan, 432)}
+	prompter := &fakePrompter{interactive: true, approveFn: func(pr ApprovalPrompt) (string, string, error) {
+		if pr.Kind == state.ApprovalTask && pr.Task == "review" {
+			return state.DecisionRejected, "review rejected terminally", nil
+		}
+		return state.DecisionApproved, "", nil
+	}}
+	eng := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, prompter, false, provider.ProviderOllama, "inkling-2-small:cloud")
+	st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+	if err == nil {
+		t.Fatalf("expected terminal review rejection to fail the workflow")
+	}
+	var wfErr *WorkflowFailedError
+	if !errors.As(err, &wfErr) {
+		t.Fatalf("expected WorkflowFailedError, got %v", err)
+	}
+	if st == nil || st.Status != state.StatusFailed {
+		t.Fatalf("workflow status = %+v", st)
+	}
+	if calls := prov.CallsFor("review"); len(calls) != 1 {
+		t.Fatalf("review calls = %d, want 1", len(calls))
+	}
+	reviewTask := st.Task("review")
+	if reviewTask == nil || reviewTask.Status != state.TaskFailed || reviewTask.Attempts != 1 {
+		t.Fatalf("review task state = %+v", reviewTask)
+	}
+	evs := readEvents(t, varRoot, st.ID)
+	failed := reviewEvent(t, evs, state.EventTaskFailed, "review", func(e state.Event) bool { return e.Outcome == "approval_rejected" })
+	if failed.Detail["provider"] != "mock" || failed.Detail["model"] != "mock-model" ||
+		failed.Detail["duration_ms"] != float64(432) || failed.Detail["review_independent"] != true {
+		t.Fatalf("terminal rejection detail = %+v", failed.Detail)
+	}
+	m := state.ComputeMetrics(evs)
+	if m.ReviewerAttempts != 1 || m.ReviewerOutcomes["approval_rejected"] != 1 || m.ReviewerDurationMS != 432 {
+		t.Fatalf("terminal rejection metrics = %+v", m)
+	}
+}
+
+func TestHighImpactReviewResumedPendingApprovalKeepsReviewerTelemetry(t *testing.T) {
+	cases := []struct {
+		name   string
+		legacy bool
+		wantMS float64
+	}{
+		{"restores saved duration", false, 654},
+		{"pre-remediation state records zero duration", true, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := setupRepo(t)
+			varRoot := t.TempDir()
+			plan := standardPlan(2, 2)
+			for i := range plan {
+				if plan[i].Skill == "review" {
+					plan[i].HighImpact = true
+				}
+			}
+			prov := &scriptedProvider{fn: standardWithDuration(plan, 654)}
+			pause := &fakePrompter{interactive: true, approveFn: func(pr ApprovalPrompt) (string, string, error) {
+				if pr.Kind == state.ApprovalTask && pr.Task == "review" {
+					return "", "", ErrNoTTY
+				}
+				return state.DecisionApproved, "", nil
+			}}
+			eng := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, pause, false, provider.ProviderOllama, "inkling-2-small:cloud")
+			st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+			if !errors.Is(err, ErrAwaitingHuman) {
+				t.Fatalf("expected review approval checkpoint, got %v", err)
+			}
+			if st == nil || st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalTask || st.Pending.Task != "review" {
+				t.Fatalf("pending review approval = %+v", st)
+			}
+			reviewTask := st.Task("review")
+			if reviewTask == nil || reviewTask.DurationMS != 654 || reviewTask.Provider != "mock" || reviewTask.Model != "mock-model" ||
+				reviewTask.ReviewIndependent == nil || !*reviewTask.ReviewIndependent {
+				t.Fatalf("paused review task state = %+v", reviewTask)
+			}
+			if tc.legacy {
+				store := state.NewStore(varRoot, st.ID)
+				saved, err := store.Load()
+				if err != nil {
+					t.Fatalf("load paused state: %v", err)
+				}
+				for i := range saved.Tasks {
+					if saved.Tasks[i].Spec.Key == "review" {
+						saved.Tasks[i].DurationMS = 0
+					}
+				}
+				if err := store.Save(saved); err != nil {
+					t.Fatalf("save pre-remediation state: %v", err)
+				}
+			}
+			if calls := prov.CallsFor("review"); len(calls) != 1 {
+				t.Fatalf("review calls before resume = %d, want 1", len(calls))
+			}
+			resumeEng := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false, provider.ProviderOllama, "inkling-2-small:cloud")
+			resumed, err := resumeEng.Resume(context.Background(), st.ID)
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			if resumed.Status != state.StatusCompleted {
+				t.Fatalf("status = %s, want completed", resumed.Status)
+			}
+			if calls := prov.CallsFor("review"); len(calls) != 1 {
+				t.Fatalf("review calls after resume = %d, want 1", len(calls))
+			}
+			evs := readEvents(t, varRoot, st.ID)
+			completed := reviewEvent(t, evs, state.EventTaskCompleted, "review", func(e state.Event) bool { return e.Outcome == "APPROVED" })
+			if completed.Detail["provider"] != "mock" || completed.Detail["model"] != "mock-model" ||
+				completed.Detail["duration_ms"] != tc.wantMS || completed.Detail["review_independent"] != true {
+				t.Fatalf("resumed approval completion detail = %+v", completed.Detail)
+			}
+			m := state.ComputeMetrics(evs)
+			if m.ReviewerAttempts != 1 || m.ReviewerOutcomes["APPROVED"] != 1 || float64(m.ReviewerDurationMS) != tc.wantMS {
+				t.Fatalf("resumed approval metrics = %+v", m)
+			}
+		})
+	}
+}
+
 type staticVersionRunner struct {
 	stdout string
 }
