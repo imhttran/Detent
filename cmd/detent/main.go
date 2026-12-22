@@ -67,6 +67,8 @@ func run(args []string) int {
 		return cmdDecision(rest, state.DecisionRejected)
 	case "apply":
 		return cmdApply(rest)
+	case "list":
+		return cmdList(rest)
 	case "status":
 		return cmdStatus(rest)
 	case "metrics":
@@ -83,12 +85,13 @@ func usage(w *os.File) {
 
 Commands:
   preflight                 Validate provider authentication, confinement, and sandbox (fail closed)
-  run --request <text|@file> [--provider claude|mock] [--mock-script <file>] [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
-  resume <workflow-id>      Resume a stopped or human-pending workflow (noninteractively consumes recorded decisions)
-  approve <workflow-id> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
-  reject <workflow-id> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
-  apply <workflow-id>       Apply the approved workspace diff to the repository (never commits)
-  status <workflow-id>      Print persisted workflow state as JSON
+  run --request <text|@file> [--name <name>] [--provider claude|mock] [--mock-script <file>] [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
+  list                      Print persisted workflows (id, name, status) as JSON
+  resume <workflow-id|name> Resume a stopped or human-pending workflow (noninteractively consumes recorded decisions)
+  approve <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
+  reject <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
+  apply <workflow-id|name>  Apply the approved workspace diff to the repository (never commits)
+  status <workflow-id|name> Print persisted workflow state as JSON
   metrics                   Print event-derived reliability metrics as JSON
 
 Provider role overrides supported by preflight and run:
@@ -295,6 +298,7 @@ func cmdPreflight(args []string) int {
 func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	req := fs.String("request", "", "requirement text or @file")
+	nameFlag := fs.String("name", "", "optional human-readable workflow name (display label; not part of identity)")
 	providerName := fs.String("provider", "claude", "execution adapter: claude (real Claude Code harness) or mock")
 	mockScript := fs.String("mock-script", "", "path to deterministic mock script (required for --provider mock)")
 	var faults faultList
@@ -326,6 +330,11 @@ func cmdRun(args []string) int {
 			return 1
 		}
 	}
+	name, err := state.NormalizeWorkflowName(*nameFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "run: %v\n", err)
+		return 2
+	}
 	eng, err := engineFor(pf.overrides())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
@@ -335,6 +344,7 @@ func cmdRun(args []string) int {
 	defer cancel()
 	st, err := eng.Run(ctx, workflow.RunOptions{
 		Request:    request,
+		Name:       name,
 		Provider:   *providerName,
 		MockScript: *mockScript,
 		Faults:     faults,
@@ -344,8 +354,18 @@ func cmdRun(args []string) int {
 
 func cmdResume(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: detent resume <workflow-id>")
+		fmt.Fprintln(os.Stderr, "usage: detent resume <workflow-id|name>")
 		return 2
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resume: %v\n", err)
+		return 1
+	}
+	id, err := state.ResolveWorkflowRef(filepath.Join(root, "var"), args[0])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resume: %v\n", err)
+		return 1
 	}
 	eng, err := engineFor(provider.Overrides{})
 	if err != nil {
@@ -354,7 +374,7 @@ func cmdResume(args []string) int {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
-	st, err := eng.Resume(ctx, args[0])
+	st, err := eng.Resume(ctx, id)
 	return reportOutcome(st, err, "resume")
 }
 
@@ -381,11 +401,11 @@ func cmdDecision(args []string, decision string) int {
 	if id == "" && fs.NArg() == 1 {
 		id = fs.Arg(0)
 	} else if fs.NArg() != 0 {
-		fmt.Fprintf(os.Stderr, "%s takes one workflow id\n", verb)
+		fmt.Fprintf(os.Stderr, "%s takes one workflow id or name\n", verb)
 		return 2
 	}
 	if id == "" {
-		fmt.Fprintf(os.Stderr, "%s: workflow id is required\n", verb)
+		fmt.Fprintf(os.Stderr, "%s: workflow id or name is required\n", verb)
 		return 2
 	}
 	eng, err := baseEngineFor()
@@ -393,10 +413,15 @@ func cmdDecision(args []string, decision string) int {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
 		return 1
 	}
+	resolved, err := state.ResolveWorkflowRef(eng.VarRoot, id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", verb, err)
+		return 1
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
 	st, err := eng.RecordDecision(ctx, workflow.DecisionRequest{
-		WorkflowID:  id,
+		WorkflowID:  resolved,
 		Kind:        *kind,
 		Task:        *task,
 		Revision:    *revision,
@@ -450,7 +475,7 @@ func reportOutcome(st *state.State, err error, verb string) int {
 
 func cmdApply(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: detent apply <workflow-id>")
+		fmt.Fprintln(os.Stderr, "usage: detent apply <workflow-id|name>")
 		return 2
 	}
 	eng, err := baseEngineFor()
@@ -458,7 +483,12 @@ func cmdApply(args []string) int {
 		fmt.Fprintf(os.Stderr, "apply: %v\n", err)
 		return 1
 	}
-	st, err := eng.Apply(args[0])
+	id, err := state.ResolveWorkflowRef(eng.VarRoot, args[0])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "apply: %v\n", err)
+		return 1
+	}
+	st, err := eng.Apply(id)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "apply failed: %v\n", err)
 		return 1
@@ -467,9 +497,33 @@ func cmdApply(args []string) int {
 	return 0
 }
 
+func cmdList(args []string) int {
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, "list takes no arguments")
+		return 2
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "list: %v\n", err)
+		return 1
+	}
+	infos, err := state.ListWorkflows(filepath.Join(root, "var"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "list: %v\n", err)
+		return 1
+	}
+	data, err := json.MarshalIndent(infos, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "list: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
 func cmdStatus(args []string) int {
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: detent status <workflow-id>")
+		fmt.Fprintln(os.Stderr, "usage: detent status <workflow-id|name>")
 		return 2
 	}
 	root, err := repoRoot()
@@ -477,7 +531,13 @@ func cmdStatus(args []string) int {
 		fmt.Fprintf(os.Stderr, "status: %v\n", err)
 		return 1
 	}
-	store := state.NewStore(filepath.Join(root, "var"), args[0])
+	varRoot := filepath.Join(root, "var")
+	id, err := state.ResolveWorkflowRef(varRoot, args[0])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "status: %v\n", err)
+		return 1
+	}
+	store := state.NewStore(varRoot, id)
 	st, err := store.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "status: %v\n", err)

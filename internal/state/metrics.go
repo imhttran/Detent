@@ -43,6 +43,7 @@ type Metrics struct {
 
 type WorkflowSummary struct {
 	ID        string         `json:"id"`
+	Name      string         `json:"name,omitempty"`
 	Status    string         `json:"status"`
 	Origin    string         `json:"origin,omitempty"`
 	StartedAt string         `json:"started_at,omitempty"`
@@ -66,6 +67,7 @@ type recoveryRecord struct {
 
 type workflowAccum struct {
 	id           string
+	name         string
 	start        time.Time
 	terminal     string
 	terminalAt   time.Time
@@ -164,6 +166,11 @@ func ComputeMetrics(events []Event) Metrics {
 			if e.Origin != "" {
 				a.origin = e.Origin
 			}
+			if a.name == "" && e.Detail != nil {
+				if name, ok := e.Detail["name"].(string); ok && name != "" {
+					a.name = name
+				}
+			}
 		case EventWorkflowCompleted:
 			a.terminal = "completed"
 			a.terminalAt = e.Time
@@ -259,6 +266,7 @@ func ComputeMetrics(events []Event) Metrics {
 		a := workflows[id]
 		ws := WorkflowSummary{
 			ID:        a.id,
+			Name:      a.name,
 			Origin:    a.origin,
 			TasksDone: a.tasksDone,
 			TasksFail: a.tasksFail,

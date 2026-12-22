@@ -140,6 +140,7 @@ type Pending struct {
 type State struct {
 	Version           int    `json:"version"`
 	ID                string `json:"id"`
+	Name              string `json:"name,omitempty"`
 	Request           string `json:"request"`
 	Provider          string `json:"provider"`
 	PrimaryProvider   string `json:"primary_provider,omitempty"`

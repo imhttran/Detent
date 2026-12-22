@@ -84,7 +84,8 @@ The target repository is the current working directory; runtime state lives in i
 ### FR-8 State, audit, and metrics
 
 - Atomic `state.json`, append-only `events.jsonl` with monotonic sequence numbers, hashed artifacts, and redacted provider raw outputs under `var/workflows/<id>/`.
-- `detent status <id>` prints persisted state JSON; `detent metrics` derives reliability metrics from all event logs.
+- Workflows may carry an optional human-readable display name (`run --name`). Names are validated as trimmed UTF-8 labels of at most 80 characters without control, formatting, line, or paragraph separator characters; duplicates are allowed, and the immutable unique ID remains the identity and path component. Names are exposed by `detent list`, `detent status`, and event-derived `metrics`; commands accepting `<workflow-id|name>` resolve an exact ID first, then a unique exact name, and fail with the matching IDs on ambiguity. Legacy records without a name remain readable and resolvable by ID.
+- `detent status <workflow-id|name>` prints persisted state JSON; `detent list` prints persisted workflow summaries; `detent metrics` derives reliability metrics from all event logs.
 - Audit guarantees are local traceability, not WORM, RBAC, or distributed immutability.
 
 ### FR-9 Skills and operations
