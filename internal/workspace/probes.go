@@ -80,7 +80,12 @@ func RunSandboxProbes(ctx context.Context, runner Runner, baseDir string) []Prob
 	add("write_outside_denied", r.ExitCode != 0 && os.IsNotExist(statErr), fmt.Sprintf("exit=%d file_exists=%v", r.ExitCode, statErr == nil))
 
 	r = run("/bin/cat", readCanary)
-	add("read_user_denied", r.ExitCode != 0 && !strings.Contains(r.Stdout, "PREFLIGHT-READ-CANARY"), fmt.Sprintf("exit=%d", r.ExitCode))
+	denied := r.ExitCode != 0 && !strings.Contains(r.Stdout, "PREFLIGHT-READ-CANARY")
+	detail := fmt.Sprintf("exit=%d", r.ExitCode)
+	if !denied {
+		detail += unsupportedLocationHint(readCanary)
+	}
+	add("read_user_denied", denied, detail)
 
 	sharedTemp := filepath.Join("/private/tmp", fmt.Sprintf("detent-preflight-%d.tmp", os.Getpid()))
 	r = run("/bin/sh", "-c", fmt.Sprintf("printf x > %q", sharedTemp))
@@ -119,6 +124,19 @@ func RunSandboxProbes(ctx context.Context, runner Runner, baseDir string) []Prob
 
 	_ = os.RemoveAll(root)
 	return probes
+}
+
+// unsupportedLocationHint explains a readable canary that lies outside the
+// trees where SandboxProfile denies reads. It is empty for a path inside them,
+// where a successful read means something else is wrong.
+func unsupportedLocationHint(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if strings.HasPrefix(path, "/Users/") || strings.HasPrefix(path, "/Volumes/") {
+		return ""
+	}
+	return fmt.Sprintf(": unsupported target location: %s is outside /Users and /Volumes, where the verification sandbox does not deny reads; move the target repository under your home directory", path)
 }
 
 func truncateProbe(s string) string {
