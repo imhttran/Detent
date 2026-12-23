@@ -817,7 +817,7 @@ func (s *session) failWorkflow(reason string) error {
 	s.st.Pending = nil
 	_ = s.save()
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowFailed, "failed", s.st.Origin, map[string]any{"reason": reason})
-	s.publishIssueUpdate("result", "failed", fmt.Sprintf("result:failed:r%d:%s", s.st.PlanRevision, shortIssueHash(reason)), "Workflow failed. Inspect the local workflow status for details.")
+	s.publishIssueUpdate("result", "failed", fmt.Sprintf("result:failed:r%d:%s", s.st.PlanRevision, shortIssueHash(reason)), issueResultSummary("failed"))
 	return &WorkflowFailedError{WorkflowID: s.st.ID, Reason: reason}
 }
 
@@ -831,7 +831,7 @@ func (s *session) completeWorkflow(subjectHash string) error {
 		"plan_revision":        s.st.PlanRevision,
 		"release_subject_hash": subjectHash,
 	})
-	s.publishIssueUpdate("result", "completed", fmt.Sprintf("result:completed:r%d", s.st.PlanRevision), "Workflow completed and is awaiting local review and apply. No changes were applied or pushed automatically.")
+	s.publishIssueUpdate("result", "completed", fmt.Sprintf("result:completed:r%d", s.st.PlanRevision), issueResultSummary("completed"))
 	return nil
 }
 

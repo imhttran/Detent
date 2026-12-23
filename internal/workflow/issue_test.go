@@ -491,6 +491,23 @@ func TestIssueResultUpdatesAreGenericAndDoNotFailWorkflow(t *testing.T) {
 	if !hasEvent(evs2, state.EventWorkflowCompleted, "completed") || !hasEvent(evs2, state.EventIssueUpdate, "failed") {
 		t.Fatalf("missing completion or failed issue update event")
 	}
+
+	// Publish-only retry posts the missing result once, then is a no-op.
+	eng := s2.e
+	eng.VarRoot = filepath.Dir(filepath.Dir(filepath.Dir(store2.StatePath())))
+	retry := &fakeIssueTracker{createFailures: 1}
+	eng.Issues = retry
+	if _, err := eng.PublishResult(s2.st.ID); err == nil {
+		t.Fatal("expected failed retry to return an error")
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := eng.PublishResult(s2.st.ID); err != nil {
+			t.Fatalf("PublishResult: %v", err)
+		}
+	}
+	if n := len(retry.creates()); n != 2 {
+		t.Fatalf("create calls = %d, want 2 (one failure, one success)", n)
+	}
 }
 
 func TestIssueFailureResultUsesGenericSummary(t *testing.T) {
