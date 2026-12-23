@@ -73,9 +73,12 @@ func TestTerminalPrompterClarifyAndErrors(t *testing.T) {
 	// Context cancellation interrupts a waiting prompt.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	blocked := &TerminalPrompter{In: strings.NewReader("yes\n"), Out: &out, TTYCheck: func() bool { return true }}
-	if _, _, err := blocked.Approve(ctx, ApprovalPrompt{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context cancellation, got %v", err)
+	// Repeated because the failure this guards against was a random select.
+	for range 100 {
+		blocked := &TerminalPrompter{In: strings.NewReader("yes\n"), Out: &out, TTYCheck: func() bool { return true }}
+		if _, _, err := blocked.Approve(ctx, ApprovalPrompt{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context cancellation, got %v", err)
+		}
 	}
 }
 
