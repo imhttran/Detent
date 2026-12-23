@@ -27,6 +27,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D21 | Pre-dispatch infrastructure preflight                                                     | Accepted (implemented)                                       |
 | D22 | Configurable operator-selected approval policies                                          | Accepted (implemented)                                       |
 | D23 | Dependency-aware planning constraints and verification handoffs                           | Accepted (implemented)                                       |
+| D24 | Operator-scheduled project pickup                                                         | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -191,3 +192,10 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 - **Decision:** `detent.json` accepts optional `planning_constraints` entries with `name`, `when_writing`, and `requires` repository-relative path lists using write-scope syntax (a trailing `/` is a directory prefix). Every `requires` path must be writable within `authorized_write_scopes` and non-protected at config parse. Plan validation rejects a mutating task whose write scope overlaps `when_writing` without covering every `requires` path in that same task's write scope, rejects malformed constraints, and validates constraints before tasks run. It also enforces verification handoffs: every testing task must transitively depend on every implementation task, and every review task must transitively depend on every mutating and testing task. The planning prompt includes configured constraints and instructs the planner to include existing tests, fixtures, and required compilation/build dependencies in write scopes. Scopes are never broadened automatically.
 - **Rationale:** Explicit operator-declared path couplings are target-agnostic and deterministically checkable before approval or mutation, while handoff dependency rules ensure verification and review observe the changes they are meant to gate without imposing language-specific detection logic.
 - **Consequences:** Operators must declare coupled paths and authorized scopes accurately; unlisted couplings are only guided by prompt instructions. Over-broad constraints can reject valid plans, and requirements on a directory require the task to declare that directory or a covering parent rather than a single file. Plans rejected by a constraint consume planning retry budget and fail the workflow when exhausted, with no workspace mutation.
+
+## D24: Operator-scheduled project pickup
+
+- **Context:** D16 requires an operator to invoke `project-pickup` for every issue. The operator wants the `Ready` list worked through without starting each run.
+- **Decision:** An operator-created external schedule may invoke `project-pickup` in Pickup mode. A run starts an issue only when no project item is `In progress` or `In review`, takes work only from `Ready`, pauses the schedule when the list is finished, and never merges. Detent gains no scheduler, dispatcher, or engine change.
+- **Rationale:** Reuses the existing skill and gates, with the operator still choosing the list and merging every pull request.
+- **Consequences:** At most one issue is open at a time, so progress waits for the operator's merge. The gate is an instruction, not a lock: the D16 claim race remains if a manual pickup overlaps a scheduled run.

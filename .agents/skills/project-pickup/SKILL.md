@@ -144,6 +144,15 @@ Invocation examples:
 - **Pickup with explicit scope:** `Use the project-pickup skill in Pickup mode for GitHub Project <owner>/<number> and only repository <owner>/<repo>.`
 - **Resume:** `Use the project-pickup skill in Resume mode for issue #<N>; validate the existing claim and continue the work.`
 
+## Scheduled runs
+
+An operator may create an external schedule that invokes Pickup (D24). The schedule is the operator's invocation; each run still handles at most one issue, and also:
+
+- Starts no issue while any project item is `In progress` or `In review`; it reports what the operator needs to do and stops.
+- Takes work only from `Ready` and never moves items into `Ready`.
+- Pauses its own schedule when nothing is `Ready`, `In progress`, or `In review`.
+- Never merges. The operator reviews and merges each pull request.
+
 ## Security and governance
 
 - Use existing authenticated `gh` CLI or API access and existing credentials. Do not expose credentials or request additional permissions unnecessarily. Stop if required access is unavailable.
@@ -155,7 +164,7 @@ Invocation examples:
 
 ## Limitations
 
-- Skill-only Phase 1: no scheduler, polling service, dispatcher, queue, daemon, or Go engine changes. Nothing triggers pickup automatically; an operator or supervising agent invokes the skill.
+- Skill-only Phase 1: no scheduler, polling service, dispatcher, queue, daemon, or Go engine changes. Detent never triggers pickup; an operator, a supervising agent, or an operator-created schedule (see **Scheduled runs**) invokes the skill.
 - Claiming cannot be guaranteed atomic across concurrent agents. Two agents can race between revalidation and status or assignment writes; verification detects some conflicts but is not a lock.
 - Project metadata is discovered dynamically. If fields, options, IDs, linked project membership, or complete paginated result sets cannot be resolved, the skill stops with an actionable blocker. The `Priority` field may be unset, in which case issue-body metadata is used as a fallback and the source is recorded.
 - Dependency detection relies on native `blockedBy` plus the issue-body `## Dependencies` convention. Non-conventional or cross-repository dependency text may be treated as unresolved and excluded conservatively.
