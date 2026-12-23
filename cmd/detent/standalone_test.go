@@ -233,6 +233,120 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 	}
 }
 
+// TestStandaloneCLIGitHubIssueMockExample drives the standalone CLI with an
+// offline GitHub issue mock and authorized issue updates using the mock
+// provider and real macOS verification sandbox.
+func TestStandaloneCLIGitHubIssueMockExample(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("real verification sandbox requires macOS sandbox-exec")
+	}
+	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
+		t.Skip("macOS sandbox-exec not available")
+	}
+	detentRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DETENT_HOME", detentRoot)
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	for _, key := range []string{"DETENT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	source := filepath.Join(detentRoot, "examples", "target-repo")
+	target := t.TempDir()
+	if err := copyTree(source, target); err != nil {
+		t.Fatal(err)
+	}
+	standaloneGit(t, target, "init", "-b", "main")
+	standaloneGit(t, target, "add", "-A")
+	standaloneGit(t, target, "commit", "-m", "baseline")
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	origStdin := os.Stdin
+	os.Stdin = devNull
+	defer func() { os.Stdin = origStdin }()
+
+	t.Chdir(target)
+	varRoot := filepath.Join(target, "var")
+	mockScript := filepath.Join(detentRoot, "examples", "mock-script.json")
+	githubMock := filepath.Join(detentRoot, "examples", "github-issue-mock.json")
+	if code := run([]string{
+		"run", "--provider", "mock", "--mock-script", mockScript,
+		"--issue", "imhttran/Detent#15", "--github-mock", githubMock, "--issue-publish",
+	}); code != 0 {
+		t.Fatalf("run exit code = %d", code)
+	}
+	id := singleWorkflowID(t, varRoot)
+	st := loadWorkflow(t, varRoot, id)
+	if st.Status != state.StatusAwaitingHuman || st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalDesign {
+		t.Fatalf("unexpected initial state: status=%s pending=%+v", st.Status, st.Pending)
+	}
+	if st.Issue == nil || st.Issue.Repository != "imhttran/Detent" || st.Issue.Number != 15 || st.Issue.URL != "https://github.com/imhttran/Detent/issues/15" || !st.Issue.Publish || st.Issue.MockFile != githubMock {
+		t.Fatalf("unexpected issue link: %+v", st.Issue)
+	}
+	evs := readWorkflowEvents(t, varRoot, id)
+	if !hasWorkflowEvent(evs, state.EventIssueLinked, "linked") || !hasWorkflowEvent(evs, state.EventIssueUpdate, "published") {
+		t.Fatalf("missing issue integration events")
+	}
+	if len(st.IssueUpdates) != 2 {
+		t.Fatalf("initial issue updates = %+v, want started and waiting design", st.IssueUpdates)
+	}
+
+	// A duplicate noninteractive resume must not duplicate published updates.
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume exit code = %d", code)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if len(st.IssueUpdates) != 2 {
+		t.Fatalf("duplicate resume changed issue updates: %+v", st.IssueUpdates)
+	}
+
+	approvePendingCLI(t, varRoot, id, "design")
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume after design approval exit code = %d", code)
+	}
+	approvePendingCLI(t, varRoot, id, "plan")
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume after plan approval exit code = %d", code)
+	}
+	approvePendingCLI(t, varRoot, id, "release")
+	if code := run([]string{"resume", id}); code != 0 {
+		t.Fatalf("resume after release approval exit code = %d", code)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if st.Status != state.StatusCompleted {
+		t.Fatalf("status = %s, want completed", st.Status)
+	}
+	var completed bool
+	for _, update := range st.IssueUpdates {
+		if !update.Published || update.CommentURL == "" || update.Error != "" {
+			t.Fatalf("unpublished issue update: %+v", update)
+		}
+		if update.Key == "result:completed:r1" && update.Kind == "result" {
+			completed = true
+		}
+		for _, forbidden := range []string{"Allow an issue to be used as workflow input", "Updated by the Detent orchestration example"} {
+			if strings.Contains(update.CommentURL, forbidden) {
+				t.Fatalf("issue update leaked content: %+v", update)
+			}
+		}
+	}
+	if !completed {
+		t.Fatalf("missing completed result update: %+v", st.IssueUpdates)
+	}
+	if len(st.IssueUpdates) < 5 {
+		t.Fatalf("issue updates = %d, want at least 5", len(st.IssueUpdates))
+	}
+	events := readWorkflowEvents(t, varRoot, id)
+	if !hasWorkflowEvent(events, state.EventWorkflowCompleted, "completed") {
+		t.Fatalf("missing workflow completion event")
+	}
+}
+
 func approvePendingCLI(t *testing.T, varRoot, id, kind string) {
 	t.Helper()
 	st := loadWorkflow(t, varRoot, id)

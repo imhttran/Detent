@@ -61,6 +61,7 @@ func (s *session) awaiting(p *state.Pending) error {
 	if err := s.save(); err != nil {
 		return err
 	}
+	s.publishAwaiting(p)
 	kind := p.Kind
 	approvalKind := ""
 	if p.Kind == "approval" {
@@ -601,5 +602,6 @@ func (s *session) stop(ctx context.Context) (*state.State, error) {
 		return s.st, err
 	}
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStopped, "stopped", "", map[string]any{"reason": "signal"})
+	s.publishIssueUpdate("progress", "stopped", fmt.Sprintf("progress:stopped:r%d", s.st.PlanRevision), "Workflow stopped safely and can be resumed locally.")
 	return s.st, ErrStopped
 }

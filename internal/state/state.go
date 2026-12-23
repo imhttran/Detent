@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -112,6 +113,34 @@ type Clarification struct {
 	At        time.Time `json:"at"`
 }
 
+// IssueLink binds a workflow to one explicit GitHub issue. Publish records
+// whether the operator authorized progress and result comments to that issue.
+type IssueLink struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	URL        string `json:"url"`
+	Publish    bool   `json:"publish,omitempty"`
+	MockFile   string `json:"mock_file,omitempty"`
+}
+
+// RefString returns owner/repo#number.
+func (l IssueLink) RefString() string {
+	return l.Repository + "#" + strconv.Itoa(l.Number)
+}
+
+// IssueUpdate records one idempotent progress or result update attempt.
+type IssueUpdate struct {
+	Key        string    `json:"key"`
+	Kind       string    `json:"kind"`
+	Stage      string    `json:"stage"`
+	Published  bool      `json:"published,omitempty"`
+	CommentID  int64     `json:"comment_id,omitempty"`
+	CommentURL string    `json:"comment_url,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Attempts   int       `json:"attempts,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 type ArtifactRef struct {
 	Task      string    `json:"task"`
 	Name      string    `json:"name"`
@@ -188,6 +217,8 @@ type State struct {
 	Artifacts             []ArtifactRef        `json:"artifacts"`
 	Pending               *Pending             `json:"pending,omitempty"`
 	Faults                []FaultSpec          `json:"faults,omitempty"`
+	Issue                 *IssueLink           `json:"issue,omitempty"`
+	IssueUpdates          []IssueUpdate        `json:"issue_updates,omitempty"`
 }
 
 func NewState(id, request, provider, origin string, now time.Time) *State {
@@ -249,6 +280,25 @@ func (s *State) SeedTasks() []TaskState {
 
 func isSeedKey(key string) bool {
 	return key == "requirements" || key == "impact" || key == "architecture" || key == "planning"
+}
+
+// IssueUpdateIndex returns the index of an issue update key, or -1.
+func (s *State) IssueUpdateIndex(key string) int {
+	for i := range s.IssueUpdates {
+		if s.IssueUpdates[i].Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// RecordIssueUpdate upserts an issue update record by key.
+func (s *State) RecordIssueUpdate(update IssueUpdate) {
+	if i := s.IssueUpdateIndex(update.Key); i >= 0 {
+		s.IssueUpdates[i] = update
+		return
+	}
+	s.IssueUpdates = append(s.IssueUpdates, update)
 }
 
 func (s *State) AddArtifact(ref ArtifactRef) {

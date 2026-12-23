@@ -1,0 +1,10 @@
+{
+  "issue": {
+    "repository": "imhttran/Detent",
+    "number": 15,
+    "title": "Integrate GitHub Issues",
+    "body": "Allow an issue to be used as workflow input and publish authorized progress/results.",
+    "state": "open"
+  },
+  "comments": []
+}

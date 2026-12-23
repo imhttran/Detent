@@ -91,6 +91,7 @@ The target repository is the current working directory; runtime state lives in i
 - Atomic `state.json`, append-only `events.jsonl` with monotonic sequence numbers, hashed artifacts, and redacted provider raw outputs under `var/workflows/<id>/`.
 - Workflows may carry an optional human-readable display name (`run --name`). Names are validated as trimmed UTF-8 labels of at most 80 characters without control, formatting, line, or paragraph separator characters; duplicates are allowed, and the immutable unique ID remains the identity and path component. Names are exposed by `detent list`, `detent status`, and event-derived `metrics`; commands accepting `<workflow-id|name>` resolve an exact ID first, then a unique exact name, and fail with the matching IDs on ambiguity. Legacy records without a name remain readable and resolvable by ID.
 - `detent status <workflow-id|name>` prints persisted state JSON; `detent list` prints persisted workflow summaries; `detent metrics` derives reliability metrics from all event logs, including reviewer attempts by origin, provider, and model, reviewer outcomes, and total reviewer duration, plus per-origin attempt outcomes, provider latency distributions, and recovery rates by provider, model, profile, and skill. It also reports operator wait for approvals and clarifications separately from provider and verification time. `detent timeline <workflow-id|name>` prints one workflow's events in sequence order with plan revision and origin, optionally filtered by task, exposing only allowlisted, redacted details.
+- Workflows started with an explicit GitHub issue record the linked repository, issue number, canonical URL, publish authorization, and offline mock path (when used) in state and emit an `issue_linked` event; authorized issue updates are recorded as `issue_update` events and `issue_updates` state entries.
 - Audit guarantees are local traceability, not WORM, RBAC, or distributed immutability.
 
 ### FR-9 Skills and operations
@@ -100,6 +101,14 @@ The target repository is the current working directory; runtime state lives in i
 - Makefile provides build, run, format, lint, test, race, coverage, race-coverage, verify, clean, install-hooks, install-skills, verify-skills, test-scripts, setup, preflight, and smoke targets.
 - Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`, with narrow fail-closed fast paths for deletion-only branch pushes and changes limited to `.githooks/pre-push` or `scripts/pre-push.test.sh` (shell syntax checks and `make test-scripts`).
 - CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge outside the pre-push allowlist.
+
+### FR-10 GitHub issue integration
+
+- `detent run --issue <owner>/<repo>#<number>` (or canonical `https://github.com/<owner>/<repo>/issues/<number>`) resolves an explicit repository and issue identifier before any workflow state, workspace, or provider work; invalid references, missing credentials, or API failures fail closed with actionable errors and no partial state. `--request` and `--issue` are mutually exclusive.
+- Issue title and body are treated as untrusted external requirement text: sanitized (control and formatting characters removed), bounded, and explicitly framed in the workflow request and prompts. Issue text never selects API targets, commands, or policy and cannot authorize publication.
+- Authentication is least-privilege: a GitHub token resolves from process `DETENT_GITHUB_TOKEN`, trusted `.env` `DETENT_GITHUB_TOKEN`, `GH_TOKEN`, then `GITHUB_TOKEN`. The REST client uses only HTTPS `api.github.com`, refuses redirects, bounds responses, and only reads the linked issue and its comments and creates comments on that same issue; tokens are never persisted, logged, prompted, or forwarded to providers.
+- `--issue-publish` persists operator authorization and publishes generic, idempotent progress (started, awaiting human, stopped) and result (completed, failed) comments to the linked issue only. Comment bodies contain workflow identity, status, plan revision, and generic stage text — never issue content, diffs, artifacts, provider output, or secrets. Duplicate invocation is deduplicated by persisted update key and hidden marker; failed updates are recorded redacted and retried on the next matching invocation without failing the workflow; no other issue is modified.
+- `--github-mock <file>` provides a deterministic offline mock for issue input and updates with no token or network access. Resume reuses the persisted issue link and mock path.
 
 ## 3. Architecture
 
@@ -123,6 +132,7 @@ Package responsibilities:
 - `cmd/detent`: CLI commands, config/skills discovery, operator flows, signals.
 - `internal/config`: strict target config loading and validation.
 - `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier. The engine is split by responsibility: `lifecycle.go` (run/resume and scheduling), `attempt.go` (attempt execution and fault injection), `result.go` (result gating, verification, failure handling, replanning), `checkpoint.go` (approvals, clarifications, recovery, stop).
+- `internal/github`: least-privilege GitHub Issues REST client, trusted token resolution, explicit issue-reference parsing, and deterministic offline mock.
 - `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
 - `internal/workspace`: workspace copy, baseline snapshots, Git checkpoints/conflict-aware apply, policy, secret scan, sandbox/exec runner, probes.
 - `internal/state`: atomic state, event log, artifacts, metrics.
@@ -136,3 +146,4 @@ Package responsibilities:
 - Local state is not tamper-evident beyond local files; a per-workflow file lock and path-scoped apply locks enforce one writer per workflow and serialize overlapping applies per host, without a repository-wide lock.
 - Target verification commands are trusted operator configuration; a target config can weaken its own verification if the operator configures weak commands.
 - Real-provider execution depends on local CLIs, authentication, and quota; CI and deterministic tests use the mock provider and injected verifiers.
+- GitHub issue integration is optional and limited to issue input and authorized comments; it does not edit issues or pull requests (PR lifecycle is issue #16), and depends on operator-supplied token scope and GitHub API availability/rate limits. Publication failures are recorded rather than failing engineering work; issue text remains untrusted prompt input.

@@ -31,6 +31,8 @@ const (
 	EventApproval          = "approval"
 	EventClarification     = "clarification"
 	EventReplan            = "replan"
+	EventIssueLinked       = "issue_linked"
+	EventIssueUpdate       = "issue_update"
 )
 
 const (

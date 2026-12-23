@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/imhttran/Detent/internal/config"
+	"github.com/imhttran/Detent/internal/github"
 	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/state"
 	"github.com/imhttran/Detent/internal/workflow"
@@ -87,7 +88,9 @@ func usage(w *os.File) {
 
 Commands:
   preflight                 Validate provider authentication, confinement, and sandbox (fail closed)
-  run --request <text|@file> [--name <name>] [--approval-policy strict|standard|bounded_autonomous] [--provider claude|mock] [--mock-script <file>] [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
+  run --request <text|@file> | --issue <owner>/<repo>#<number> [--issue-publish] [--github-mock <file>]
+      [--name <name>] [--approval-policy strict|standard|bounded_autonomous] [--provider claude|mock] [--mock-script <file>]
+      [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
   list                      Print persisted workflows (id, name, status) as JSON
   resume <workflow-id|name> Resume a stopped or human-pending workflow (noninteractively consumes recorded decisions)
   approve <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
@@ -114,6 +117,13 @@ shown by status or the awaiting message, then resumed until the next mandatory c
 run --approval-policy selects strict, standard (default), or bounded_autonomous
 approval profiles. The policy is validated before execution and persisted with the
 workflow and every approval decision; resume reuses the persisted policy.
+
+run --issue imports one explicit GitHub issue as the workflow requirement. Its text
+is treated as untrusted requirement data. --issue-publish authorizes idempotent
+progress/result comments on that same issue; no other issue is modified. Tokens resolve
+from DETENT_GITHUB_TOKEN (trusted .env or environment), GH_TOKEN, or GITHUB_TOKEN and
+are never persisted, logged, prompted, or passed to providers. --github-mock <file>
+uses a deterministic offline issue fixture with no token or network access.
 `)
 }
 
@@ -259,6 +269,63 @@ func (p *providerFlags) overrides() provider.Overrides {
 	return ov
 }
 
+func issueTrackerForRun(ref github.Ref, mockPath string) (github.Tracker, string, error) {
+	if strings.TrimSpace(mockPath) != "" {
+		abs, err := filepath.Abs(mockPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve github mock file: %w", err)
+		}
+		mock, err := github.LoadMock(abs)
+		if err != nil {
+			return nil, "", err
+		}
+		return mock, abs, nil
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return nil, "", err
+	}
+	token, err := github.ResolveToken(root, filepath.Join(root, "var"))
+	if err != nil {
+		return nil, "", err
+	}
+	client, err := github.NewClient(github.Options{Token: token.Token})
+	if err != nil {
+		return nil, "", err
+	}
+	return client, "", nil
+}
+
+func issueTrackerForResume(st *state.State) github.Tracker {
+	if st == nil || st.Issue == nil || !st.Issue.Publish {
+		return nil
+	}
+	if strings.TrimSpace(st.Issue.MockFile) != "" {
+		mock, err := github.LoadMock(st.Issue.MockFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "resume: GitHub mock unavailable: %v\n", err)
+			return github.Unavailable{Err: err}
+		}
+		return mock
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resume: GitHub issue updates unavailable: %v\n", err)
+		return github.Unavailable{Err: err}
+	}
+	token, err := github.ResolveToken(root, filepath.Join(root, "var"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resume: GitHub issue updates unavailable: %v\n", err)
+		return github.Unavailable{Err: err}
+	}
+	client, err := github.NewClient(github.Options{Token: token.Token})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resume: GitHub issue updates unavailable: %v\n", err)
+		return github.Unavailable{Err: err}
+	}
+	return client
+}
+
 func signalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
@@ -313,6 +380,9 @@ func cmdPreflight(args []string) int {
 func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	req := fs.String("request", "", "requirement text or @file")
+	issueFlag := fs.String("issue", "", "GitHub issue input: <owner>/<repo>#<number> or https://github.com/<owner>/<repo>/issues/<number>")
+	issuePublish := fs.Bool("issue-publish", false, "publish authorized progress and result comments to the linked issue (requires --issue)")
+	githubMock := fs.String("github-mock", "", "offline GitHub issue mock file (requires --issue; no token or network)")
 	nameFlag := fs.String("name", "", "optional human-readable workflow name (display label; not part of identity)")
 	approvalPolicy := fs.String("approval-policy", string(workflow.ApprovalPolicyStandard), "approval policy profile: strict, standard, or bounded_autonomous")
 	providerName := fs.String("provider", "claude", "execution adapter: claude (real Claude Code harness) or mock")
@@ -329,9 +399,31 @@ func cmdRun(args []string) int {
 		return 2
 	}
 	request := strings.TrimSpace(*req)
-	if request == "" {
-		fmt.Fprintln(os.Stderr, "run: --request is required")
+	issueRaw := strings.TrimSpace(*issueFlag)
+	if issueRaw != "" && request != "" {
+		fmt.Fprintln(os.Stderr, "run: --request and --issue are mutually exclusive")
 		return 2
+	}
+	if issueRaw == "" && request == "" {
+		fmt.Fprintln(os.Stderr, "run: --request or --issue is required")
+		return 2
+	}
+	if *issuePublish && issueRaw == "" {
+		fmt.Fprintln(os.Stderr, "run: --issue-publish requires --issue")
+		return 2
+	}
+	if strings.TrimSpace(*githubMock) != "" && issueRaw == "" {
+		fmt.Fprintln(os.Stderr, "run: --github-mock requires --issue")
+		return 2
+	}
+	var issueRef github.Ref
+	if issueRaw != "" {
+		ref, err := github.ParseRef(issueRaw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "run: %v\n", err)
+			return 2
+		}
+		issueRef = ref
 	}
 	if strings.HasPrefix(request, "@") {
 		path := strings.TrimPrefix(request, "@")
@@ -360,6 +452,16 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 		return 1
 	}
+	issueMockFile := ""
+	if !issueRef.IsZero() {
+		tracker, mockFile, terr := issueTrackerForRun(issueRef, *githubMock)
+		if terr != nil {
+			fmt.Fprintf(os.Stderr, "run: %v\n", terr)
+			return 1
+		}
+		eng.Issues = tracker
+		issueMockFile = mockFile
+	}
 	ctx, cancel := signalContext()
 	defer cancel()
 	st, err := eng.Run(ctx, workflow.RunOptions{
@@ -369,6 +471,7 @@ func cmdRun(args []string) int {
 		Provider:       *providerName,
 		MockScript:     *mockScript,
 		Faults:         faults,
+		Issue:          workflow.IssueInput{Ref: issueRef, Publish: *issuePublish, MockFile: issueMockFile},
 	})
 	return reportOutcome(st, err, "run")
 }
@@ -393,6 +496,12 @@ func cmdResume(args []string) int {
 		fmt.Fprintf(os.Stderr, "resume: %v\n", err)
 		return 1
 	}
+	stored, err := state.NewStore(filepath.Join(root, "var"), id).Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "resume: %v\n", err)
+		return 1
+	}
+	eng.Issues = issueTrackerForResume(stored)
 	ctx, cancel := signalContext()
 	defer cancel()
 	st, err := eng.Resume(ctx, id)
