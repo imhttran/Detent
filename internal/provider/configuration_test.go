@@ -23,6 +23,8 @@ var providerEnvKeys = []string{
 	"DETENT_OLLAMA_BIN",
 	"DETENT_TASK_TIMEOUT",
 	"DETENT_MAX_TURNS",
+	"DETENT_MAX_COOLDOWN",
+	"DETENT_QUOTA_COOLDOWN",
 	"DETENT_CONFIG_DIR",
 	"DETENT_HOME",
 	"ORCHESTRATOR_PRIMARY_PROVIDER",
@@ -36,6 +38,8 @@ var providerEnvKeys = []string{
 	"ORCHESTRATOR_OLLAMA_BIN",
 	"ORCHESTRATOR_TASK_TIMEOUT",
 	"ORCHESTRATOR_MAX_TURNS",
+	"ORCHESTRATOR_MAX_COOLDOWN",
+	"ORCHESTRATOR_QUOTA_COOLDOWN",
 }
 
 func clearProviderEnv(t *testing.T) {
@@ -91,6 +95,8 @@ func TestTrackedEnvExampleMatchesDefaults(t *testing.T) {
 		"DETENT_OLLAMA_BIN":        "ollama",
 		"DETENT_TASK_TIMEOUT":      "15m",
 		"DETENT_MAX_TURNS":         "50",
+		"DETENT_MAX_COOLDOWN":      "2m",
+		"DETENT_QUOTA_COOLDOWN":    "30s",
 	}
 	for key, value := range want {
 		if values[key] != value {
@@ -105,7 +111,8 @@ func TestTrackedEnvExampleMatchesDefaults(t *testing.T) {
 	if cfg.PrimaryProvider != DefaultPrimaryProvider || cfg.PrimaryModel != DefaultPrimaryModel ||
 		cfg.FallbackProvider != DefaultFallbackProvider || cfg.FallbackModel != DefaultFallbackModel ||
 		!cfg.FallbackEnabled || cfg.ClaudeBin != DefaultClaudeBin || cfg.OllamaBin != DefaultOllamaBin ||
-		cfg.Timeout != DefaultTaskTimeout || cfg.MaxTurns != DefaultMaxTurns {
+		cfg.Timeout != DefaultTaskTimeout || cfg.MaxTurns != DefaultMaxTurns ||
+		cfg.MaxCooldown != DefaultMaxCooldown || cfg.QuotaCooldown != DefaultQuotaCooldown {
 		t.Fatalf(".env.example does not produce built-in defaults: %+v", cfg)
 	}
 	if cfg.ReviewerConfigured() || cfg.ReviewerProvider != "" || cfg.ReviewerModel != "" || cfg.ReviewerIndependent() {
@@ -133,6 +140,9 @@ func TestDefaultProviderConfiguration(t *testing.T) {
 	}
 	if cfg.Timeout != 15*time.Minute || cfg.MaxTurns != 50 {
 		t.Fatalf("unexpected timeout/turns: %v/%d", cfg.Timeout, cfg.MaxTurns)
+	}
+	if cfg.MaxCooldown != 2*time.Minute || cfg.QuotaCooldown != 30*time.Second {
+		t.Fatalf("unexpected cooldowns: %v/%v", cfg.MaxCooldown, cfg.QuotaCooldown)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("default config failed validation: %v", err)
@@ -234,6 +244,8 @@ DETENT_CLAUDE_BIN=dotenv-claude
 DETENT_OLLAMA_BIN=dotenv-ollama
 DETENT_TASK_TIMEOUT=7m
 DETENT_MAX_TURNS=7
+DETENT_MAX_COOLDOWN=4m
+DETENT_QUOTA_COOLDOWN=20s
 `
 
 	t.Run("cli overrides all sources", func(t *testing.T) {
@@ -295,6 +307,8 @@ DETENT_MAX_TURNS=7
 		t.Setenv("DETENT_OLLAMA_BIN", "env-ollama")
 		t.Setenv("DETENT_TASK_TIMEOUT", "3m")
 		t.Setenv("DETENT_MAX_TURNS", "3")
+		t.Setenv("DETENT_MAX_COOLDOWN", "3m")
+		t.Setenv("DETENT_QUOTA_COOLDOWN", "12s")
 		t.Setenv("ORCHESTRATOR_PRIMARY_MODEL", "legacy-primary-model")
 		t.Setenv("ORCHESTRATOR_FALLBACK_MODEL", "legacy-fallback-model")
 		cfg := mustConfigForTest(t, dir, Overrides{})
@@ -309,6 +323,9 @@ DETENT_MAX_TURNS=7
 		}
 		if cfg.Timeout != 3*time.Minute || cfg.MaxTurns != 3 {
 			t.Fatalf("timeout/turns = %v/%d", cfg.Timeout, cfg.MaxTurns)
+		}
+		if cfg.MaxCooldown != 3*time.Minute || cfg.QuotaCooldown != 12*time.Second {
+			t.Fatalf("cooldowns = %v/%v", cfg.MaxCooldown, cfg.QuotaCooldown)
 		}
 	})
 
@@ -325,6 +342,8 @@ DETENT_MAX_TURNS=7
 		t.Setenv("ORCHESTRATOR_OLLAMA_BIN", "legacy-ollama")
 		t.Setenv("ORCHESTRATOR_TASK_TIMEOUT", "9m")
 		t.Setenv("ORCHESTRATOR_MAX_TURNS", "9")
+		t.Setenv("ORCHESTRATOR_MAX_COOLDOWN", "9m")
+		t.Setenv("ORCHESTRATOR_QUOTA_COOLDOWN", "45s")
 		cfg := mustConfigForTest(t, dir, Overrides{})
 		if cfg.PrimaryProvider != "claude" || cfg.PrimaryModel != "dotenv-primary-model" {
 			t.Fatalf("primary = %s/%s", cfg.PrimaryProvider, cfg.PrimaryModel)
@@ -341,6 +360,9 @@ DETENT_MAX_TURNS=7
 		if cfg.Timeout != 7*time.Minute || cfg.MaxTurns != 7 {
 			t.Fatalf("timeout/turns = %v/%d", cfg.Timeout, cfg.MaxTurns)
 		}
+		if cfg.MaxCooldown != 4*time.Minute || cfg.QuotaCooldown != 20*time.Second {
+			t.Fatalf("cooldowns = %v/%v", cfg.MaxCooldown, cfg.QuotaCooldown)
+		}
 	})
 
 	t.Run("legacy over defaults", func(t *testing.T) {
@@ -351,6 +373,8 @@ DETENT_MAX_TURNS=7
 		t.Setenv("ORCHESTRATOR_OLLAMA_BIN", "legacy-ollama")
 		t.Setenv("ORCHESTRATOR_TASK_TIMEOUT", "9m")
 		t.Setenv("ORCHESTRATOR_MAX_TURNS", "9")
+		t.Setenv("ORCHESTRATOR_MAX_COOLDOWN", "9m")
+		t.Setenv("ORCHESTRATOR_QUOTA_COOLDOWN", "45s")
 		cfg := mustConfigForTest(t, t.TempDir(), Overrides{})
 		if cfg.PrimaryProvider != ProviderClaude || cfg.PrimaryModel != "legacy-primary-model" {
 			t.Fatalf("legacy primary = %s/%s", cfg.PrimaryProvider, cfg.PrimaryModel)
@@ -364,6 +388,9 @@ DETENT_MAX_TURNS=7
 		if cfg.Timeout != 9*time.Minute || cfg.MaxTurns != 9 {
 			t.Fatalf("legacy timeout/turns = %v/%d", cfg.Timeout, cfg.MaxTurns)
 		}
+		if cfg.MaxCooldown != 9*time.Minute || cfg.QuotaCooldown != 45*time.Second {
+			t.Fatalf("legacy cooldowns = %v/%v", cfg.MaxCooldown, cfg.QuotaCooldown)
+		}
 	})
 
 	t.Run("defaults when all sources absent", func(t *testing.T) {
@@ -371,10 +398,21 @@ DETENT_MAX_TURNS=7
 		cfg := mustConfigForTest(t, t.TempDir(), Overrides{})
 		if cfg.PrimaryProvider != ProviderOllama || cfg.PrimaryModel != DefaultPrimaryModel ||
 			cfg.FallbackProvider != ProviderClaude || cfg.FallbackModel != DefaultFallbackModel ||
-			!cfg.FallbackEnabled || cfg.Timeout != 15*time.Minute || cfg.MaxTurns != 50 {
+			!cfg.FallbackEnabled || cfg.Timeout != 15*time.Minute || cfg.MaxTurns != 50 ||
+			cfg.MaxCooldown != DefaultMaxCooldown || cfg.QuotaCooldown != DefaultQuotaCooldown {
 			t.Fatalf("unexpected defaults: %+v", cfg)
 		}
 	})
+}
+
+func TestQuotaCooldownClampedToMaxCooldown(t *testing.T) {
+	clearProviderEnv(t)
+	dir := t.TempDir()
+	writeDotEnvFile(t, dir, "DETENT_MAX_COOLDOWN=10s\n")
+	cfg := mustConfigForTest(t, dir, Overrides{})
+	if cfg.MaxCooldown != 10*time.Second || cfg.QuotaCooldown != 10*time.Second {
+		t.Fatalf("clamped cooldowns = %v/%v, want 10s/10s", cfg.MaxCooldown, cfg.QuotaCooldown)
+	}
 }
 
 func TestLegacyConfigurationCompatibility(t *testing.T) {

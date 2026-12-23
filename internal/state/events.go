@@ -22,6 +22,7 @@ const (
 	EventTaskFailed        = "task_failed"
 	EventRetry             = "retry"
 	EventFallback          = "fallback"
+	EventCooldown          = "provider_cooldown"
 	EventRollback          = "rollback"
 	EventRecoveryStarted   = "recovery_started"
 	EventRecoveryCompleted = "recovery_completed"

@@ -13,7 +13,7 @@ human task=planning attempt=1 approval/requested origin= {"kind":"plan","revisio
 human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","revision":1,"subject_hash":"<hex>"}
 engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mock-model","plan_digest":"<hex>","plan_revision":1,"provider":"mock"}
 engine task=impl attempt=1 task_started/started origin=CONTROLLED_FAULT {"injected_fault":"timeout","model":"controlled_fault","plan_revision":1,"profile":"primary","provider":"controlled_fault","skill":"implementation"}
-engine task=impl attempt=1 fallback/scheduled origin=CONTROLLED_FAULT {"attempt_next":2,"from":"primary","from_model":"mock","from_provider":"mock","model":"mock","provider":"mock","reason":"timeout","to":"fallback","to_model":"mock","to_provider":"mock"}
+engine task=impl attempt=1 fallback/scheduled origin=CONTROLLED_FAULT {"attempt_next":2,"classification":"availability","from":"primary","from_model":"mock","from_provider":"mock","model":"mock","provider":"mock","reason":"timeout","timing":"primary_exhausted","to":"fallback","to_model":"mock","to_provider":"mock"}
 engine task=impl attempt=1 recovery_started/started origin= {"method":"fallback","reason":"timeout","recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"fallback","provider":"mock","skill":"implementation"}
 engine task=impl attempt=2 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}

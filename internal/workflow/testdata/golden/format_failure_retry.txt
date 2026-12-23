@@ -15,7 +15,7 @@ engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mo
 engine task=impl attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
 engine task=impl attempt=1 verification/failed origin=MOCK {"command":"./scripts/format.sh","exit_code":1,"infrastructure_failure":false,"output":"boom","stage":"format","timed_out":false}
 engine task=impl attempt=1 rollback/rolled_back origin=MOCK {"reason":"verify_fail"}
-engine task=impl attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"feedback":"format failed: boom","model":"mock-model","provider":"mock","reason":"verify_fail"}
+engine task=impl attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"classification":"task_failure","feedback":"format failed: boom","model":"mock-model","provider":"mock","reason":"verify_fail"}
 engine task=impl attempt=1 recovery_started/started origin= {"method":"retry","reason":"verify_fail","recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
 engine task=impl attempt=2 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}

@@ -141,6 +141,12 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 	if len(res.planted) > 0 {
 		return res
 	}
+	if info.cooldownWait > 0 {
+		if err := s.e.sleep(ctx, info.cooldownWait); err != nil || ctx.Err() != nil {
+			res.canceled = true
+			return res
+		}
+	}
 	resp, perr := s.prov.RunTask(ctx, provider.Request{
 		TaskKey:      spec.Key,
 		Skill:        spec.Skill,

@@ -13,7 +13,7 @@ human task=planning attempt=1 approval/requested origin= {"kind":"plan","revisio
 human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","revision":1,"subject_hash":"<hex>"}
 engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mock-model","plan_digest":"<hex>","plan_revision":1,"provider":"mock"}
 engine task=impl attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
-engine task=impl attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"feedback":"could not","model":"mock-model","provider":"mock","reason":"result_failed"}
+engine task=impl attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"classification":"task_failure","feedback":"could not","model":"mock-model","provider":"mock","reason":"result_failed"}
 engine task=impl attempt=1 recovery_started/started origin= {"method":"retry","reason":"result_failed","recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
 engine task=impl attempt=2 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}

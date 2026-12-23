@@ -51,6 +51,8 @@ type Engine struct {
 	VerifierFor         VerifierFactory
 	MockFallbackEnabled bool
 	VerifyTimeout       time.Duration
+	// Sleep waits for provider cooldowns; tests may inject deterministic waits.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 func (e *Engine) now() time.Time {
@@ -58,6 +60,23 @@ func (e *Engine) now() time.Time {
 		return e.Clock().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (e *Engine) sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if e.Sleep != nil {
+		return e.Sleep(ctx, d)
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (e *Engine) runner() workspace.Runner {
@@ -600,6 +619,8 @@ type attemptInfo struct {
 	model             string
 	reviewIndependent bool
 	durationMS        int64
+	providerErr       *provider.Error
+	cooldownWait      time.Duration
 }
 
 type attemptResult struct {
@@ -835,8 +856,9 @@ func selectBatch(ready []*state.TaskState) []*state.TaskState {
 
 func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) {
 	infos := make([]attemptInfo, 0, len(batch))
+	now := s.now()
 	for _, task := range batch {
-		fallbackAttempt := task.FallbackUsed && task.Attempts >= task.Spec.MaxAttempts
+		fallbackAttempt := task.FallbackUsed
 		if task.Spec.Skill == "review" && fallbackAttempt {
 			task.Status = state.TaskFailed
 			task.LastError = "review tasks do not support fallback to the implementation provider"
@@ -864,6 +886,7 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 		} else if fallbackAttempt {
 			profile = provider.ProfileFallback
 		}
+		cooldownWait, cooldownUntil := s.profileCooldownWait(profile, now)
 		independent := false
 		if review {
 			independent = s.e.reviewIndependent(s.st)
@@ -898,6 +921,7 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			fault:             faultName,
 			revision:          s.st.PlanRevision,
 			reviewIndependent: independent,
+			cooldownWait:      cooldownWait,
 		}
 		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
 		if faultName != "" {
@@ -916,6 +940,10 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 		detail := map[string]any{
 			"skill": task.Spec.Skill, "profile": profile,
 			"provider": info.provider, "model": info.model, "plan_revision": info.revision,
+		}
+		if cooldownWait > 0 {
+			detail["cooldown_wait_ms"] = cooldownWait.Milliseconds()
+			detail["cooldown_until"] = cooldownUntil.UTC().Format(time.RFC3339Nano)
 		}
 		if review {
 			detail["review_independent"] = independent
