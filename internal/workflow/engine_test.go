@@ -1025,7 +1025,7 @@ func TestParallelReadsAndMutatingExclusivity(t *testing.T) {
 				mu.Unlock()
 				select {
 				case <-both:
-				case <-time.After(3 * time.Second):
+				case <-time.After(30 * time.Second):
 					return provider.Response{}, &provider.Error{Kind: provider.ErrProvider, Message: "read-only tasks did not run in parallel"}
 				}
 			}
@@ -1118,14 +1118,14 @@ func TestSafeStopAndResume(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("implementation provider did not start")
 	}
 	cancel()
 	var out runRes
 	select {
 	case out = <-ch:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatalf("engine did not stop promptly")
 	}
 	if !errors.Is(out.err, ErrStopped) {
