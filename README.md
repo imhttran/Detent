@@ -352,7 +352,15 @@ It verifies workflow initialization, skill discovery, dependency validation, par
 
 ## Metrics and reporting
 
-`detent metrics` computes metrics solely from all `var/workflows/*/events.jsonl` files and prints JSON: workflow counts and success rate, task outcomes, retry/fallback/rollback frequencies, recovery MTTR/counts, end-to-end latency, task attempts by origin/provider/model, controlled-fault and infrastructure-failure counts, and per-workflow details (including the optional workflow name recorded on the start event). Origin values separate `REAL_PROVIDER`, `MOCK`, and `CONTROLLED_FAULT`.
+`detent metrics` computes metrics solely from all `var/workflows/*/events.jsonl` files and prints JSON: workflow counts and success rate, task outcomes, retry/fallback/rollback frequencies, recovery MTTR/counts, end-to-end latency, task attempts by origin/provider/model, per-dimension attempt performance, controlled-fault and infrastructure-failure counts, and per-workflow details (including the optional workflow name recorded on the start event). Origin values separate `REAL_PROVIDER`, `MOCK`, and `CONTROLLED_FAULT`.
+
+`attempt_performance` groups attempts by origin, then by `provider`, `model`, `profile`, and `skill`. Each group reports:
+
+- `outcomes`: `completed`, `changes_required`, `failed`, `rejected` (a human rejected the result), `interrupted` (stopped by a signal and not restarted), and `incomplete` (no result recorded, for example still running, awaiting a human, or crashed). A stopped attempt that restarts counts once.
+- `latency_ms`: nearest-rank min, p50, p95, and max of the recorded provider duration. `count` is the number of samples. Failed attempts record a duration only for review tasks, and attempts completed after an approval pause record none, so this mostly describes successful attempts.
+- `recoveries`, `recovered`, `recovery_rate`: retry, fallback, or replan episodes that followed a failed or rejected attempt in the group, and how many completed. Unfinished workflows count as not yet recovered. One episode can appear in several groups, so do not add them up.
+
+Small samples are not comparable: with fewer than 20 latency samples, p95 is simply the maximum. Check `attempts`, `count`, and `recoveries` before comparing providers or models; the figures are observations, not a controlled benchmark.
 
 Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-256 digests and sizes; reads reject path escapes and digest mismatches. Provider stdout/stderr is stored after redaction. State and event history provide local audit and traceability, not WORM storage, RBAC, or distributed immutability. Reporting UI/export is not implemented; see deferred metrics enhancements in [docs/PLAN.md](docs/PLAN.md).
 

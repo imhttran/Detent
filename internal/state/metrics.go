@@ -44,6 +44,7 @@ type Metrics struct {
 	WorkflowsByOrigin          map[string]int    `json:"workflows_by_origin"`
 	ControlledFaultWorkflows   int               `json:"controlled_fault_workflows"`
 	InfrastructureFailures     int               `json:"infrastructure_failures"`
+	AttemptPerformance         Performance       `json:"attempt_performance"`
 	WorkflowDetails            []WorkflowSummary `json:"workflow_details,omitempty"`
 }
 
@@ -98,7 +99,9 @@ type workflowAccum struct {
 	infra        bool
 	recoveries   map[string]*recoveryRecord
 	taskOutcome  map[string]string
-	attemptsSeen map[string]bool
+	attemptsSeen map[string]*attemptRecord
+	records      []*attemptRecord
+	current      map[string]*attemptRecord // latest attempt per task
 }
 
 func rate(num, den int) *float64 {
@@ -165,7 +168,8 @@ func ComputeMetrics(events []Event) Metrics {
 			revOutcomes:  map[string]int{},
 			recoveries:   map[string]*recoveryRecord{},
 			taskOutcome:  map[string]string{},
-			attemptsSeen: map[string]bool{},
+			attemptsSeen: map[string]*attemptRecord{},
+			current:      map[string]*attemptRecord{},
 		}
 		workflows[id] = a
 		order = append(order, id)
@@ -204,10 +208,25 @@ func ComputeMetrics(events []Event) Metrics {
 			// Attempts restored after a graceful stop or rerun after clarification reuse
 			// the same attempt number; count each (task, plan revision, attempt) once.
 			key := e.Task + "|" + strconv.Itoa(eventPlanRevision(e)) + "|" + strconv.Itoa(e.Attempt)
-			if a.attemptsSeen[key] {
+			record := a.attemptsSeen[key]
+			restarted := record != nil
+			if restarted && !record.open() {
 				continue
 			}
-			a.attemptsSeen[key] = true
+			if !restarted {
+				record = &attemptRecord{}
+				a.attemptsSeen[key] = record
+				a.records = append(a.records, record)
+			}
+			record.origin, record.outcome = e.Origin, outcomeIncomplete
+			record.dimensions = map[string]string{}
+			for _, dimension := range []string{"provider", "model", "profile", "skill"} {
+				record.dimensions[dimension] = detailString(e, dimension)
+			}
+			a.current[e.Task] = record
+			if restarted {
+				continue
+			}
 			a.attempts++
 			if e.Origin != "" {
 				a.origins[e.Origin]++
@@ -240,7 +259,20 @@ func ComputeMetrics(events []Event) Metrics {
 				// event lacks or disagrees with the optional skill detail.
 				delete(a.reviews, e.Task)
 			}
+		case EventWorkflowStopped:
+			for _, r := range a.current {
+				if r.outcome == outcomeIncomplete {
+					r.outcome = outcomeInterrupted
+				}
+			}
 		case EventTaskCompleted:
+			if r := a.current[e.Task]; r != nil {
+				outcome := outcomeCompleted
+				if e.Outcome == "CHANGES_REQUIRED" {
+					outcome = outcomeChangesRequired
+				}
+				r.finish(outcome, e)
+			}
 			if e.Task != "" {
 				a.taskOutcome[e.Task] = "completed"
 			}
@@ -255,6 +287,9 @@ func ComputeMetrics(events []Event) Metrics {
 				a.revDuration += eventDurationMS(e)
 			}
 		case EventTaskFailed:
+			if r := a.current[e.Task]; r != nil {
+				r.finish(failureOutcome(e.Outcome), e)
+			}
 			if e.Task != "" {
 				a.taskOutcome[e.Task] = "failed"
 			}
@@ -270,11 +305,17 @@ func ComputeMetrics(events []Event) Metrics {
 				a.revDuration += eventDurationMS(e)
 			}
 		case EventRetry:
+			if r := a.current[e.Task]; r != nil {
+				r.finish(failureOutcome(detailString(e, "reason")), e)
+			}
 			a.retries++
 			if a.reviews[e.Task] || isReviewEvent(e) {
 				a.revDuration += eventDurationMS(e)
 			}
 		case EventFallback:
+			if r := a.current[e.Task]; r != nil {
+				r.finish(failureOutcome(detailString(e, "reason")), e)
+			}
 			a.fallbacks++
 		case EventRollback:
 			a.rollbacks++
@@ -285,6 +326,9 @@ func ComputeMetrics(events []Event) Metrics {
 			}
 			if _, ok := a.recoveries[id]; !ok {
 				a.recoveries[id] = &recoveryRecord{started: e.Time}
+			}
+			if r := a.current[e.Task]; r != nil && (r.outcome == outcomeFailed || r.outcome == outcomeRejected) {
+				r.recoveryID = id
 			}
 		case EventRecoveryCompleted:
 			id := eventRecoveryID(e)
@@ -318,6 +362,7 @@ func ComputeMetrics(events []Event) Metrics {
 		ReviewerAttemptsByModel:    map[string]int{},
 		ReviewerOutcomes:           map[string]int{},
 		WorkflowsByOrigin:          map[string]int{},
+		AttemptPerformance:         Performance{},
 	}
 	var mttrSum float64
 	var e2eSum float64
@@ -419,9 +464,14 @@ func ComputeMetrics(events []Event) Metrics {
 				m.UnrecoveredRecoveries++
 			}
 		}
+		m.AttemptPerformance.add(a.id, a.records, func(id string) bool {
+			r := a.recoveries[id]
+			return r != nil && r.done
+		})
 		m.WorkflowDetails = append(m.WorkflowDetails, ws)
 	}
 
+	m.AttemptPerformance.finalize()
 	m.SuccessRate = rate(m.CompletedWorkflows, m.TerminalWorkflows)
 	m.TaskSuccessRate = rate(m.TasksCompleted, m.TasksCompleted+m.TasksFailed)
 	m.RetryFrequency = rate(m.RetryWorkflows, m.TerminalWorkflows)
