@@ -395,6 +395,8 @@ It verifies workflow initialization, skill discovery, dependency validation, par
 
 Small samples are not comparable: with fewer than 20 latency samples, p95 is simply the maximum. Check `attempts`, `count`, and `recoveries` before comparing providers or models; the figures are observations, not a controlled benchmark.
 
+`operator_wait` reports time spent waiting for approvals and clarifications, per workflow and in total, apart from `provider_seconds` and `verification_seconds`. A wait runs from its first request to its decision or answer; resumes and repeated decisions do not count twice, and waits still open are counted in `open` but add no time. `active_latency_seconds` is `end_to_end_latency_seconds` without operator waiting; it still includes time a stopped workflow sat before being resumed. `provider_seconds` and `verification_seconds` total only recorded durations, so failed attempts and verifications without one are missing, and parallel work is added up rather than measured as elapsed time.
+
 Artifacts are stored under `artifacts/r<rev>/<task>/a<attempt>/<name>` with SHA-256 digests and sizes; reads reject path escapes and digest mismatches. Provider stdout/stderr is stored after redaction. State and event history provide local audit and traceability, not WORM storage, RBAC, or distributed immutability. Reporting UI/export is not implemented; see deferred metrics enhancements in [docs/PLAN.md](docs/PLAN.md).
 
 ## Security boundaries
