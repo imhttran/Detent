@@ -62,6 +62,8 @@ func run(args []string) int {
 		return cmdRun(rest)
 	case "resume":
 		return cmdResume(rest)
+	case "publish":
+		return cmdPublish(rest)
 	case "approve":
 		return cmdDecision(rest, state.DecisionApproved)
 	case "reject":
@@ -93,6 +95,7 @@ Commands:
       [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
   list                      Print persisted workflows (id, name, status) as JSON
   resume <workflow-id|name> Resume a stopped or human-pending workflow (noninteractively consumes recorded decisions)
+  publish <workflow-id|name> Retry a failed result comment for a completed or failed workflow (runs no tasks)
   approve <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
   reject <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
   apply <workflow-id|name>  Apply the approved workspace diff to the repository (never commits)
@@ -303,24 +306,24 @@ func issueTrackerForResume(st *state.State) github.Tracker {
 	if strings.TrimSpace(st.Issue.MockFile) != "" {
 		mock, err := github.LoadMock(st.Issue.MockFile)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "resume: GitHub mock unavailable: %v\n", err)
+			fmt.Fprintf(os.Stderr, "GitHub mock unavailable: %v\n", err)
 			return github.Unavailable{Err: err}
 		}
 		return mock
 	}
 	root, err := repoRoot()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "resume: GitHub issue updates unavailable: %v\n", err)
+		fmt.Fprintf(os.Stderr, "GitHub issue updates unavailable: %v\n", err)
 		return github.Unavailable{Err: err}
 	}
 	token, err := github.ResolveToken(root, filepath.Join(root, "var"))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "resume: GitHub issue updates unavailable: %v\n", err)
+		fmt.Fprintf(os.Stderr, "GitHub issue updates unavailable: %v\n", err)
 		return github.Unavailable{Err: err}
 	}
 	client, err := github.NewClient(github.Options{Token: token.Token})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "resume: GitHub issue updates unavailable: %v\n", err)
+		fmt.Fprintf(os.Stderr, "GitHub issue updates unavailable: %v\n", err)
 		return github.Unavailable{Err: err}
 	}
 	return client
@@ -506,6 +509,35 @@ func cmdResume(args []string) int {
 	defer cancel()
 	st, err := eng.Resume(ctx, id)
 	return reportOutcome(st, err, "resume")
+}
+
+func cmdPublish(args []string) int {
+	if len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "usage: detent publish <workflow-id|name>")
+		return 2
+	}
+	eng, err := baseEngineFor()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "publish: %v\n", err)
+		return 1
+	}
+	id, err := state.ResolveWorkflowRef(eng.VarRoot, args[0])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "publish: %v\n", err)
+		return 1
+	}
+	stored, err := state.NewStore(eng.VarRoot, id).Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "publish: %v\n", err)
+		return 1
+	}
+	eng.Issues = issueTrackerForResume(stored)
+	if _, err := eng.PublishResult(id); err != nil {
+		fmt.Fprintf(os.Stderr, "publish failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("publish: workflow %s result is published\n", id)
+	return 0
 }
 
 func cmdDecision(args []string, decision string) int {

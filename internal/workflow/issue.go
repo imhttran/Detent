@@ -140,6 +140,63 @@ func (s *session) issueCommentBody(kind, stage, summary, marker string) string {
 	return b.String()
 }
 
+func issueResultSummary(stage string) string {
+	if stage == "completed" {
+		return "Workflow completed and is awaiting local review and apply. No changes were applied or pushed automatically."
+	}
+	return "Workflow failed. Inspect the local workflow status for details."
+}
+
+// PublishResult retries the recorded, unpublished result comment of a completed
+// or failed workflow. It runs no tasks and needs no workspace or provider.
+func (e *Engine) PublishResult(id string) (*state.State, error) {
+	store := state.NewStore(e.VarRoot, id)
+	unlock, err := lockExisting(store)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	st, err := store.Load()
+	if err != nil {
+		return nil, err
+	}
+	if st.Issue == nil || !st.Issue.Publish {
+		return st, fmt.Errorf("workflow %s is not authorized to publish to a GitHub issue", id)
+	}
+	if st.Status != state.StatusCompleted && st.Status != state.StatusFailed {
+		return st, fmt.Errorf("workflow %s has no result to publish (status %s)", id, st.Status)
+	}
+	// Only the latest result for the current status; older failures are stale.
+	var latest *state.IssueUpdate
+	for i := range st.IssueUpdates {
+		u := &st.IssueUpdates[i]
+		if u.Kind == "result" && u.Stage == string(st.Status) && (latest == nil || u.UpdatedAt.After(latest.UpdatedAt)) {
+			latest = u
+		}
+	}
+	if latest == nil {
+		return st, fmt.Errorf("workflow %s has no recorded %s result update", id, st.Status)
+	}
+	if latest.Published {
+		return st, nil
+	}
+	key := latest.Key
+	ev, err := state.OpenEvents(store.EventsPath(), e.Clock)
+	if err != nil {
+		return st, err
+	}
+	defer ev.Close()
+	s := &session{e: e, store: store, st: st, ev: ev, now: e.now}
+	s.publishIssueUpdate("result", string(st.Status), key, issueResultSummary(string(st.Status)))
+	if s.auditErr != nil {
+		return st, fmt.Errorf("workflow %s: audit log failed: %w", id, s.auditErr)
+	}
+	if u := st.IssueUpdates[st.IssueUpdateIndex(key)]; !u.Published {
+		return st, fmt.Errorf("workflow %s: publish result: %s", id, u.Error)
+	}
+	return st, nil
+}
+
 // publishAwaiting publishes an idempotent progress update for a pending human
 // checkpoint. It is called after the checkpoint state is saved.
 func (s *session) publishAwaiting(p *state.Pending) {
