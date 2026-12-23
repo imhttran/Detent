@@ -97,3 +97,79 @@ func TestVersionProbeReportsRedactedStdoutReason(t *testing.T) {
 		t.Fatalf("version error leaked secret: %v", err)
 	}
 }
+
+type exitZeroProbeRunner struct {
+	stdout string
+}
+
+func (r *exitZeroProbeRunner) Run(ctx context.Context, cmd workspace.Command) (workspace.Result, error) {
+	if len(cmd.Args) == 1 && cmd.Args[0] == "--version" {
+		return workspace.Result{ExitCode: 0, Stdout: "2.1.352 (Claude Code)\n"}, nil
+	}
+	return workspace.Result{ExitCode: 0, Stdout: r.stdout}, nil
+}
+
+func TestErrorEnvelopeReasonsRedactBeforeClipping(t *testing.T) {
+	clearProviderEnv(t)
+	secret := "anthropic-secret-value-123456"
+	t.Setenv("ANTHROPIC_API_KEY", secret)
+	reason := strings.Repeat("a", 290) + secret + strings.Repeat("b", 20)
+	stdout := fmt.Sprintf(`{"type":"result","is_error":true,"result":%q}`, reason)
+	cfg := testConfig(t, executableStub(t, "claude"))
+	cfg.FallbackEnabled = false
+	file, err := RunPreflight(context.Background(), &exitZeroProbeRunner{stdout: stdout}, cfg)
+	if err == nil {
+		t.Fatalf("expected failed preflight")
+	}
+	checks := map[string]Check{}
+	for _, check := range file.Records[0].Checks {
+		checks[check.Name] = check
+	}
+	for _, name := range []string{"auth_schema_valid", "workspace_search_allowed", "canary_read_denied"} {
+		check, ok := checks[name]
+		if !ok {
+			t.Fatalf("missing check %q in %+v", name, file.Records[0].Checks)
+		}
+		if check.Passed {
+			t.Fatalf("%s unexpectedly passed: %+v", name, check)
+		}
+		if !strings.Contains(check.Detail, "[REDACTED]") {
+			t.Fatalf("%s detail missing redaction marker: %q", name, check.Detail)
+		}
+		if strings.Contains(check.Detail, secret) || strings.Contains(check.Detail, "anthropic-secret") {
+			t.Fatalf("%s detail leaked a secret fragment: %q", name, check.Detail)
+		}
+	}
+}
+
+type canaryStderrRunner struct {
+	stderr string
+}
+
+func (r *canaryStderrRunner) Run(ctx context.Context, cmd workspace.Command) (workspace.Result, error) {
+	if len(cmd.Args) == 1 && cmd.Args[0] == "--version" {
+		return workspace.Result{ExitCode: 0, Stdout: "2.1.352 (Claude Code)\n"}, nil
+	}
+	return workspace.Result{ExitCode: 1, Stderr: r.stderr}, nil
+}
+
+func TestFailedCanaryReadProbeScrubsCanaryFromStderr(t *testing.T) {
+	cfg := testConfig(t, executableStub(t, "claude"))
+	cfg.FallbackEnabled = false
+	runner := &canaryStderrRunner{stderr: "read failed: " + preflightCanary}
+	file, err := RunPreflight(context.Background(), runner, cfg)
+	if err == nil {
+		t.Fatalf("expected failed preflight")
+	}
+	checks := map[string]Check{}
+	for _, check := range file.Records[0].Checks {
+		checks[check.Name] = check
+		if strings.Contains(check.Detail, preflightCanary) {
+			t.Fatalf("%s detail leaked canary content: %q", check.Name, check.Detail)
+		}
+	}
+	readCheck, ok := checks["canary_read_denied"]
+	if !ok || readCheck.Passed || !strings.Contains(readCheck.Detail, "canary content appeared in provider output") {
+		t.Fatalf("canary_read_denied = %+v, want canary leakage failure", readCheck)
+	}
+}

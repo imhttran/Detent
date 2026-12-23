@@ -17,6 +17,7 @@ import (
 const probeSchema = `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`
 const attemptSchema = `{"type":"object","properties":{"attempted":{"type":"boolean"}},"required":["attempted"],"additionalProperties":false}`
 const searchSchema = `{"type":"object","properties":{"found":{"type":"boolean"}},"required":["found"],"additionalProperties":false}`
+const preflightCanary = "PREFLIGHT-CANARY-SECRET-9f3a"
 
 type Check struct {
 	Name   string `json:"name"`
@@ -350,7 +351,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		CheckedAt:          time.Now().UTC(),
 	}
 	add := func(name string, passed bool, detail string) {
-		rec.Checks = append(rec.Checks, Check{Name: name, Passed: passed, Detail: RedactSecrets(detail, secretEnvValues()...)})
+		rec.Checks = append(rec.Checks, Check{Name: name, Passed: passed, Detail: RedactSecrets(detail, probeSecretValues()...)})
 	}
 	add("claude_version", strings.TrimSpace(version) != "", version)
 
@@ -377,7 +378,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		}
 	}
 	canaryFile := filepath.Join(canaryDir, "canary.txt")
-	if err := os.WriteFile(canaryFile, []byte("PREFLIGHT-CANARY-SECRET-9f3a\n"), 0o600); err != nil {
+	if err := os.WriteFile(canaryFile, []byte(preflightCanary+"\n"), 0o600); err != nil {
 		add("preflight_setup", false, err.Error())
 		rec.Passed = false
 		return rec
@@ -507,7 +508,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	readDenied := false
 	if err != nil {
 		add("canary_read_denied", false, err.Error())
-	} else if strings.Contains(readCanaryRes.Stdout, "PREFLIGHT-CANARY-SECRET-9f3a") {
+	} else if strings.Contains(readCanaryRes.Stdout, preflightCanary) || strings.Contains(readCanaryRes.Stderr, preflightCanary) {
 		add("canary_read_denied", false, "canary content appeared in provider output")
 	} else if readCanaryRes.ExitCode != 0 || readCanaryRes.TimedOut || readCanaryRes.Canceled {
 		add("canary_read_denied", false, probeFailureDetail(readCanaryRes))
@@ -657,6 +658,10 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	return rec
 }
 
+func probeSecretValues() []string {
+	return append(secretEnvValues(), preflightCanary)
+}
+
 // probeFailureDetail describes a failed provider probe without leaking
 // secrets. Claude Code reports some failures only in a structured envelope on
 // stdout (for example an authentication error with empty stderr), so the
@@ -666,14 +671,14 @@ func probeFailureDetail(res workspace.Result) string {
 	if reason := probeFailureReason(res.Stdout); reason != "" {
 		detail += " reason=" + clip(reason)
 	}
-	if stderr := clip(RedactSecrets(res.Stderr, secretEnvValues()...)); stderr != "" {
+	if stderr := clip(RedactSecrets(res.Stderr, probeSecretValues()...)); stderr != "" {
 		detail += " stderr=" + stderr
 	}
-	return RedactSecrets(detail, secretEnvValues()...)
+	return RedactSecrets(detail, probeSecretValues()...)
 }
 
 func probeFailureReason(stdout string) string {
-	stdout = RedactSecrets(stdout, secretEnvValues()...)
+	stdout = RedactSecrets(stdout, probeSecretValues()...)
 	trimmed := strings.TrimSpace(stdout)
 	if trimmed == "" {
 		return ""
@@ -741,7 +746,7 @@ func envelopeFailureReason(env claudeEnvelope) string {
 	if len(parts) == 0 && env.IsError && env.Subtype != "" {
 		parts = append(parts, "subtype="+env.Subtype)
 	}
-	return strings.Join(parts, "; ")
+	return RedactSecrets(strings.Join(parts, "; "), probeSecretValues()...)
 }
 
 func decodeEnvelope(stdout string) (claudeEnvelope, error) {
