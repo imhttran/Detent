@@ -184,21 +184,39 @@ func (p *fakePrompter) Clarify(ctx context.Context, task string, questions []str
 type fakeVerifier struct {
 	mu              sync.Mutex
 	ws              *workspace.Workspace
+	preflightCalls  int
 	warmCalls       int
 	baselineCalls   int
 	formatCalls     int
 	verifyTaskCalls int
 	allCalls        int
+	preflightFn     func() error
+	warmFn          func() error
 	baselineFn      func() (workspace.Result, error)
 	formatFn        func() (workspace.Result, error)
 	verifyTaskFn    func() (workspace.Result, error)
 	allFn           func() (workspace.Result, error)
 }
 
+func (v *fakeVerifier) Preflight(ctx context.Context) error {
+	v.mu.Lock()
+	v.preflightCalls++
+	fn := v.preflightFn
+	v.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return nil
+}
+
 func (v *fakeVerifier) Warm(ctx context.Context) error {
 	v.mu.Lock()
 	v.warmCalls++
+	fn := v.warmFn
 	v.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
 	return nil
 }
 

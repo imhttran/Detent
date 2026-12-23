@@ -361,9 +361,15 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "started", st.Origin, startDetail)
 	verifier, err := e.verifierFor(ws)
 	if err != nil {
-		return s.st, s.failWorkflow("create verifier: " + err.Error())
+		return s.st, s.failInfrastructurePreflight("create verifier: " + err.Error())
 	}
 	s.verifier = verifier
+	if err := s.ensureInfrastructurePreflight(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return s.stop(ctx)
+		}
+		return s.st, err
+	}
 	if err := s.warmAndBaseline(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return s.stop(ctx)
@@ -373,14 +379,52 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	return s.run(ctx)
 }
 
+// failInfrastructurePreflight records a pre-dispatch infrastructure failure
+// separately from provider or agent failures.
+func (s *session) failInfrastructurePreflight(detail string) error {
+	detail = provider.RedactSecrets(strings.TrimSpace(detail))
+	s.emit(state.ActorEngine, "", 0, state.EventVerification, "failed", "", map[string]any{
+		"stage": "infrastructure-preflight", "output": detail, "infrastructure_failure": true,
+	})
+	return s.failWorkflow("infrastructure failure: infrastructure preflight failed: " + detail)
+}
+
+// infrastructurePreflight runs before any provider dispatch on the workspace and
+// verification commands that will be used by the workflow.
+func (s *session) infrastructurePreflight(ctx context.Context) error {
+	if err := s.verifier.Preflight(ctx); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
+		return s.failInfrastructurePreflight(err.Error())
+	}
+	return nil
+}
+
+func (s *session) ensureInfrastructurePreflight(ctx context.Context) error {
+	if s.preflighted {
+		return nil
+	}
+	if err := s.infrastructurePreflight(ctx); err != nil {
+		return err
+	}
+	s.preflighted = true
+	return nil
+}
+
 // warmAndBaseline runs before any provider dispatch, on the unmodified
 // workspace.
 func (s *session) warmAndBaseline(ctx context.Context) error {
 	if err := s.verifier.Warm(ctx); err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 			return context.Canceled
 		}
-		return s.failWorkflow("baseline verification warm-up failed: " + err.Error())
+		output := provider.RedactSecrets(err.Error())
+		s.emit(state.ActorEngine, "", 0, state.EventVerification, "failed", "", map[string]any{
+			"stage": "baseline-warm", "command": commandString(s.e.Target.Verification.WarmCommand()),
+			"output": output, "infrastructure_failure": true,
+		})
+		return s.failWorkflow("infrastructure failure: baseline verification warm-up failed: " + output)
 	}
 	if err := s.ensureBaseline(ctx); err != nil {
 		return err
@@ -521,16 +565,12 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if err != nil {
 		return st, err
 	}
-	verifier, err := e.verifierFor(ws)
-	if err != nil {
-		return st, err
-	}
 	ev, err := state.OpenEvents(store.EventsPath(), e.Clock)
 	if err != nil {
 		return st, err
 	}
 	defer ev.Close()
-	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, verifier: verifier, baseline: baseline, now: e.now}
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, baseline: baseline, now: e.now}
 	resumeDetail := map[string]any{"previous_status": string(prevStatus)}
 	if recoveryMode != "" {
 		resumeDetail["recovery"] = recoveryMode
@@ -539,6 +579,11 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		resumeDetail["name"] = st.Name
 	}
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "resumed", st.Origin, resumeDetail)
+	verifier, err := e.verifierFor(ws)
+	if err != nil {
+		return s.st, s.failInfrastructurePreflight("create verifier: " + err.Error())
+	}
+	s.verifier = verifier
 	for _, t := range reopenedTasks {
 		s.startRecovery(t, "resume", "failed_task_retry")
 	}
@@ -553,6 +598,12 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		prepare = s.warmAndBaseline
 	}
 	if _, err := os.Stat(s.baselineMarkerPath()); st.WarmPending || os.IsNotExist(err) {
+		if perr := s.ensureInfrastructurePreflight(ctx); perr != nil {
+			if errors.Is(perr, context.Canceled) {
+				return s.stop(ctx)
+			}
+			return s.st, perr
+		}
 		if berr := prepare(ctx); berr != nil {
 			if errors.Is(berr, context.Canceled) {
 				return s.stop(ctx)
@@ -638,17 +689,18 @@ type attemptResult struct {
 }
 
 type session struct {
-	e        *Engine
-	store    *state.Store
-	ws       *workspace.Workspace
-	st       *state.State
-	ev       *state.EventLog
-	prov     provider.TaskProvider
-	verifier Verifier
-	baseline *workspace.SourceBaseline
-	now      func() time.Time
-	auditErr error
-	recovery int
+	e           *Engine
+	store       *state.Store
+	ws          *workspace.Workspace
+	st          *state.State
+	ev          *state.EventLog
+	prov        provider.TaskProvider
+	verifier    Verifier
+	baseline    *workspace.SourceBaseline
+	now         func() time.Time
+	auditErr    error
+	recovery    int
+	preflighted bool
 }
 
 func (s *session) save() error {
@@ -758,6 +810,12 @@ func (s *session) run(ctx context.Context) (*state.State, error) {
 		ready := s.readyTasks()
 		if len(ready) == 0 {
 			return s.st, s.failWorkflow("no runnable tasks (dependency deadlock or missing release completion)")
+		}
+		if err := s.ensureInfrastructurePreflight(ctx); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return s.stop(ctx)
+			}
+			return s.st, err
 		}
 		batch := selectBatch(ready)
 		infos, err := s.prepareBatch(batch)

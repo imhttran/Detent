@@ -290,7 +290,7 @@ func canonicalPath(p string) string {
 func NewSandbox(w *Workspace) (*Sandbox, error) {
 	cacheDir := w.CacheDir
 	tempDir := filepath.Join(cacheDir, "tmp")
-	for _, d := range []string{cacheDir, tempDir, filepath.Join(cacheDir, "home")} {
+	for _, d := range verificationCacheDirs(cacheDir, tempDir) {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, fmt.Errorf("sandbox: mkdir %s: %w", d, err)
 		}
@@ -304,6 +304,19 @@ func NewSandbox(w *Workspace) (*Sandbox, error) {
 		Runner:       ExecRunner{},
 		JavaHome:     DetectJavaHome(),
 	}, nil
+}
+
+func verificationCacheDirs(cacheDir, tempDir string) []string {
+	return []string{
+		cacheDir,
+		tempDir,
+		filepath.Join(cacheDir, "home"),
+		filepath.Join(cacheDir, "home", ".config"),
+		filepath.Join(cacheDir, "go-build"),
+		filepath.Join(cacheDir, "go-mod"),
+		filepath.Join(cacheDir, "go"),
+		filepath.Join(cacheDir, "xdg-cache"),
+	}
 }
 
 func DetectJavaHome() string {
@@ -357,7 +370,11 @@ func (s *Sandbox) CacheEnv() []string {
 // cache-isolated environment.
 func (s *Sandbox) RunVerify(ctx context.Context, timeout time.Duration, name string, args ...string) (Result, error) {
 	cmdArgs := append([]string{"-p", s.Profile, name}, args...)
-	return s.Runner.Run(ctx, Command{
+	runner := s.Runner
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+	return runner.Run(ctx, Command{
 		Name:    "/usr/bin/sandbox-exec",
 		Args:    cmdArgs,
 		Dir:     s.WorkspaceDir,
@@ -379,7 +396,11 @@ func (s *Sandbox) Warm(ctx context.Context, timeout time.Duration, logPath strin
 		Env:     s.CacheEnv(),
 		Timeout: timeout,
 	}
-	res, err := s.Runner.Run(ctx, cmd)
+	runner := s.Runner
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+	res, err := runner.Run(ctx, cmd)
 	if err != nil {
 		return res, err
 	}

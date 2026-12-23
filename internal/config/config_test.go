@@ -59,6 +59,30 @@ func TestParseRejectsInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestVerificationValidate(t *testing.T) {
+	valid := Verification{Verify: []string{"v"}, VerifyAll: []string{"a"}}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid verification rejected: %v", err)
+	}
+	cases := map[string]Verification{
+		"missing verify":      {VerifyAll: []string{"a"}},
+		"missing verify_all":  {Verify: []string{"v"}},
+		"empty executable":    {Verify: []string{" "}, VerifyAll: []string{"a"}},
+		"empty argument":      {Verify: []string{"v", ""}, VerifyAll: []string{"a"}},
+		"nul argument":        {Verify: []string{"v", "x\x00y"}, VerifyAll: []string{"a"}},
+		"empty warm":          {Warm: []string{""}, Verify: []string{"v"}, VerifyAll: []string{"a"}},
+		"empty format":        {Format: []string{""}, Verify: []string{"v"}, VerifyAll: []string{"a"}},
+		"empty infra pattern": {Verify: []string{"v"}, VerifyAll: []string{"a"}, InfrastructurePatterns: []string{" "}},
+	}
+	for name, cfg := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("expected verification validation error for %s", name)
+			}
+		})
+	}
+}
+
 func TestLoadMissingFile(t *testing.T) {
 	_, err := Load(t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), FileName) {
