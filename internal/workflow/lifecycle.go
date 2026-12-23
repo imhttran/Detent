@@ -27,11 +27,12 @@ func (e *WorkflowFailedError) Error() string {
 }
 
 type RunOptions struct {
-	Request    string
-	Name       string
-	Provider   string
-	MockScript string
-	Faults     []state.FaultSpec
+	Request        string
+	Name           string
+	ApprovalPolicy string
+	Provider       string
+	MockScript     string
+	Faults         []state.FaultSpec
 }
 
 type ProviderFactory func(cfg provider.Config, st *state.State) (provider.TaskProvider, error)
@@ -225,6 +226,10 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	if err != nil {
 		return nil, err
 	}
+	approvalPolicy, err := ParseApprovalPolicy(opts.ApprovalPolicy)
+	if err != nil {
+		return nil, err
+	}
 	if err := skill.ValidateTree(e.skillsRoot()); err != nil {
 		return nil, err
 	}
@@ -265,6 +270,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	}
 	st := state.NewState(id, opts.Request, opts.Provider, origin, now)
 	st.Name = name
+	st.ApprovalPolicy = approvalPolicy.String()
 	st.PrimaryProvider = cfg.PrimaryProvider
 	st.PrimaryModel = cfg.PrimaryModel
 	st.FallbackProvider = cfg.FallbackProvider
@@ -332,7 +338,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	if err != nil {
 		return nil, err
 	}
-	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, baseline: baseline, now: e.now}
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, baseline: baseline, policy: approvalPolicy, now: e.now}
 	workflowProvider := st.Provider
 	if opts.Provider == provider.ProviderClaude {
 		if b, berr := cfg.Binding(provider.ProfilePrimary); berr == nil {
@@ -348,6 +354,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		"fallback_model":    cfg.FallbackModel,
 		"fallback_enabled":  st.FallbackEnabled,
 		"brownfield":        st.Brownfield,
+		"approval_policy":   approvalPolicy.String(),
 		"plan_revision":     st.PlanRevision,
 	}
 	if st.ReviewerConfigured {
@@ -508,6 +515,11 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	if err != nil {
 		return nil, err
 	}
+	approvalPolicy, err := parsePersistedApprovalPolicy(st)
+	if err != nil {
+		return st, err
+	}
+	st.ApprovalPolicy = approvalPolicy.String()
 	if st.Status == state.StatusCompleted {
 		return st, fmt.Errorf("workflow %s is already completed", id)
 	}
@@ -570,8 +582,8 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		return st, err
 	}
 	defer ev.Close()
-	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, baseline: baseline, now: e.now}
-	resumeDetail := map[string]any{"previous_status": string(prevStatus)}
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, prov: prov, baseline: baseline, policy: approvalPolicy, now: e.now}
+	resumeDetail := map[string]any{"previous_status": string(prevStatus), "approval_policy": approvalPolicy.String()}
 	if recoveryMode != "" {
 		resumeDetail["recovery"] = recoveryMode
 	}
@@ -701,6 +713,14 @@ type session struct {
 	auditErr    error
 	recovery    int
 	preflighted bool
+	policy      ApprovalPolicy
+}
+
+func (s *session) approvalPolicy() ApprovalPolicy {
+	if s.policy == "" {
+		return ApprovalPolicyStandard
+	}
+	return s.policy
 }
 
 func (s *session) save() error {
@@ -817,7 +837,7 @@ func (s *session) run(ctx context.Context) (*state.State, error) {
 			}
 			return s.st, err
 		}
-		batch := selectBatch(ready)
+		batch := s.selectBatch(ready)
 		infos, err := s.prepareBatch(batch)
 		if err != nil {
 			return s.st, err
@@ -896,9 +916,17 @@ func (s *session) readyTasks() []*state.TaskState {
 	return ready
 }
 
-func selectBatch(ready []*state.TaskState) []*state.TaskState {
+func (s *session) selectBatch(ready []*state.TaskState) []*state.TaskState {
+	return selectBatchWithPolicy(ready, s.approvalPolicy())
+}
+
+// selectBatchWithPolicy runs mutating, high-impact, and approval-requiring tasks
+// exclusively. A batch must never produce two pending approval checkpoints: the
+// workflow stores one Pending record, so a second result would overwrite the
+// first decision and strand its task.
+func selectBatchWithPolicy(ready []*state.TaskState, policy ApprovalPolicy) []*state.TaskState {
 	for _, t := range ready {
-		if t.Spec.Mutating || t.Spec.HighImpact {
+		if t.Spec.Mutating || t.Spec.HighImpact || policy.requiresHumanApproval(state.ApprovalTask, t) {
 			return []*state.TaskState{t}
 		}
 	}
@@ -910,6 +938,10 @@ func selectBatch(ready []*state.TaskState) []*state.TaskState {
 		}
 	}
 	return batch
+}
+
+func selectBatch(ready []*state.TaskState) []*state.TaskState {
+	return selectBatchWithPolicy(ready, ApprovalPolicyStandard)
 }
 
 func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) {

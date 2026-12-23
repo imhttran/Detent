@@ -98,6 +98,7 @@ type Approval struct {
 	Decision    string    `json:"decision"`
 	Feedback    string    `json:"feedback,omitempty"`
 	Actor       string    `json:"actor"`
+	Policy      string    `json:"policy,omitempty"`
 	At          time.Time `json:"at"`
 }
 
@@ -161,6 +162,7 @@ type State struct {
 	MockScript         string `json:"mock_script,omitempty"`
 	Origin             string `json:"origin"`
 	Status             Status `json:"status"`
+	ApprovalPolicy     string `json:"approval_policy,omitempty"`
 	PlanRevision       int    `json:"plan_revision"`
 	// SourceFingerprint is the SHA-256 identity of the immutable source
 	// baseline manifest captured when the workflow started.

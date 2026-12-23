@@ -85,7 +85,7 @@ func usage(w *os.File) {
 
 Commands:
   preflight                 Validate provider authentication, confinement, and sandbox (fail closed)
-  run --request <text|@file> [--name <name>] [--provider claude|mock] [--mock-script <file>] [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
+  run --request <text|@file> [--name <name>] [--approval-policy strict|standard|bounded_autonomous] [--provider claude|mock] [--mock-script <file>] [--inject-fault <skill>:<attempt>:<timeout|invalid_output|verify_fail|out_of_scope|changes_required>]...
   list                      Print persisted workflows (id, name, status) as JSON
   resume <workflow-id|name> Resume a stopped or human-pending workflow (noninteractively consumes recorded decisions)
   approve <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
@@ -106,6 +106,10 @@ and clarifications prompt on stdin and require a TTY; without a TTY the workflow
 persists awaiting_human/stopped state. An explicit operator decision may instead be
 submitted noninteractively with approve/reject using the pending checkpoint's token
 shown by status or the awaiting message, then resumed until the next mandatory checkpoint.
+
+run --approval-policy selects strict, standard (default), or bounded_autonomous
+approval profiles. The policy is validated before execution and persisted with the
+workflow and every approval decision; resume reuses the persisted policy.
 `)
 }
 
@@ -306,6 +310,7 @@ func cmdRun(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	req := fs.String("request", "", "requirement text or @file")
 	nameFlag := fs.String("name", "", "optional human-readable workflow name (display label; not part of identity)")
+	approvalPolicy := fs.String("approval-policy", string(workflow.ApprovalPolicyStandard), "approval policy profile: strict, standard, or bounded_autonomous")
 	providerName := fs.String("provider", "claude", "execution adapter: claude (real Claude Code harness) or mock")
 	mockScript := fs.String("mock-script", "", "path to deterministic mock script (required for --provider mock)")
 	var faults faultList
@@ -342,6 +347,10 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 		return 2
 	}
+	if _, err := workflow.ParseApprovalPolicy(*approvalPolicy); err != nil {
+		fmt.Fprintf(os.Stderr, "run: %v\n", err)
+		return 2
+	}
 	eng, err := engineFor(pf.overrides())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
@@ -350,11 +359,12 @@ func cmdRun(args []string) int {
 	ctx, cancel := signalContext()
 	defer cancel()
 	st, err := eng.Run(ctx, workflow.RunOptions{
-		Request:    request,
-		Name:       name,
-		Provider:   *providerName,
-		MockScript: *mockScript,
-		Faults:     faults,
+		Request:        request,
+		Name:           name,
+		ApprovalPolicy: *approvalPolicy,
+		Provider:       *providerName,
+		MockScript:     *mockScript,
+		Faults:         faults,
 	})
 	return reportOutcome(st, err, "run")
 }

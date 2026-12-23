@@ -381,7 +381,7 @@ func (s *session) processReadOnlyResult(ctx context.Context, task *state.TaskSta
 	if err := s.save(); err != nil {
 		return err
 	}
-	if task.Spec.HighImpact {
+	if s.approvalPolicy().requiresHumanApproval(state.ApprovalTask, task) {
 		summary := fmt.Sprintf("Approve read-only task %q result (plan revision %d): %s", task.Spec.Key, s.st.PlanRevision, result.Summary)
 		return s.approvalGate(ctx, task, info, state.ApprovalTask, task.LastArtifactHash, summary)
 	}
@@ -540,14 +540,21 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 	if err := s.save(); err != nil {
 		return err
 	}
-	if task.Spec.HighImpact && len(diff) == 0 {
-		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventApproval, "skipped", "", map[string]any{
-			"kind": state.ApprovalTask, "revision": s.st.PlanRevision, "reason": "empty_diff",
-		})
-	} else if task.Spec.HighImpact {
-		subject := workspace.DiffHash(diff)
-		summary := fmt.Sprintf("Approve high-impact mutating task %q staged diff (sha256 %s, plan revision %d).", task.Spec.Key, subject, s.st.PlanRevision)
-		return s.approvalGate(ctx, task, info, state.ApprovalTask, subject, summary)
+	policy := s.approvalPolicy()
+	if policy.requiresHumanApproval(state.ApprovalTask, task) {
+		if task.Spec.HighImpact && len(diff) == 0 && policy.allowsEmptyDiffSkip() {
+			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventApproval, "skipped", "", map[string]any{
+				"kind": state.ApprovalTask, "revision": s.st.PlanRevision, "reason": "empty_diff", "policy": policy.String(),
+			})
+		} else {
+			label := "mutating task"
+			if task.Spec.HighImpact {
+				label = "high-impact mutating task"
+			}
+			subject := workspace.DiffHash(diff)
+			summary := fmt.Sprintf("Approve %s %q staged diff (sha256 %s, plan revision %d).", label, task.Spec.Key, subject, s.st.PlanRevision)
+			return s.approvalGate(ctx, task, info, state.ApprovalTask, subject, summary)
+		}
 	}
 	commit, err := s.ws.Checkpoint("checkpoint: " + task.Spec.Key)
 	if err != nil {

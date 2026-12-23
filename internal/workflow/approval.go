@@ -84,6 +84,11 @@ func (e *Engine) RecordDecision(ctx context.Context, req DecisionRequest) (*stat
 	if err != nil {
 		return nil, err
 	}
+	policy, err := parsePersistedApprovalPolicy(st)
+	if err != nil {
+		return st, err
+	}
+	st.ApprovalPolicy = policy.String()
 	if st.Status == state.StatusCompleted || st.Status == state.StatusFailed {
 		return st, fmt.Errorf("%w: workflow %s is %s", ErrApprovalMismatch, st.ID, st.Status)
 	}
@@ -126,7 +131,7 @@ func (e *Engine) RecordDecision(ctx context.Context, req DecisionRequest) (*stat
 		return st, err
 	}
 	defer ev.Close()
-	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, now: e.now}
+	s := &session{e: e, store: store, ws: ws, st: st, ev: ev, policy: policy, now: e.now}
 	if !s.pendingApprovalValid(p) {
 		return st, fmt.Errorf("%w: pending %s approval subject no longer matches the current workspace or plan", ErrApprovalStale, p.ApprovalKind)
 	}
@@ -140,6 +145,7 @@ func (e *Engine) RecordDecision(ctx context.Context, req DecisionRequest) (*stat
 		Decision:    req.Decision,
 		Feedback:    req.Feedback,
 		Actor:       state.ActorHuman,
+		Policy:      policy.String(),
 		At:          now,
 	})
 	p.DecisionRecorded = true
@@ -149,7 +155,7 @@ func (e *Engine) RecordDecision(ctx context.Context, req DecisionRequest) (*stat
 	}
 	s.emit(state.ActorHuman, p.Task, attempt, state.EventApproval, req.Decision, "", map[string]any{
 		"kind": p.ApprovalKind, "revision": p.Revision, "subject_hash": p.SubjectHash,
-		"feedback": req.Feedback, "channel": "operator_command",
+		"feedback": req.Feedback, "channel": "operator_command", "policy": policy.String(),
 	})
 	if s.auditErr != nil {
 		return st, s.auditErr

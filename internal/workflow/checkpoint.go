@@ -164,25 +164,44 @@ func (s *session) cleanWorkspaceForStale(reason string) error {
 }
 
 func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info attemptInfo, kind, subject, summary string) error {
+	policy := s.approvalPolicy()
+	if s.st.Pending != nil {
+		return fmt.Errorf("workflow: task %s requires an approval checkpoint while workflow %s already has a pending %s checkpoint", task.Spec.Key, s.st.ID, s.st.Pending.Kind)
+	}
 	if existing := s.st.FindApproval(kind, task.Spec.Key, subject, s.st.PlanRevision); existing != nil && existing.Decision == state.DecisionApproved {
 		p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
 		return s.finalizeApproved(ctx, task, info, p)
 	}
-	if kind == state.ApprovalTask {
+	if kind == state.ApprovalTask && policy.allowsTaskApprovalReuse() {
 		// Reuse is bound to the same task and subject hash; it is recorded as a new
 		// engine decision at the current revision so audit history stays explicit.
 		if prior := s.st.LatestTaskApproval(task.Spec.Key, subject); prior != nil && prior.Decision == state.DecisionApproved {
 			s.st.Approvals = append(s.st.Approvals, state.Approval{
 				Kind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision,
 				Decision: state.DecisionApproved, Feedback: fmt.Sprintf("reused approval from plan revision %d", prior.Revision),
-				Actor: state.ActorEngine, At: s.now(),
+				Actor: state.ActorEngine, Policy: policy.String(), At: s.now(),
 			})
 			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventApproval, state.DecisionApproved, "", map[string]any{
-				"kind": kind, "revision": s.st.PlanRevision, "subject_hash": subject, "channel": "reuse", "reused_from_revision": prior.Revision,
+				"kind": kind, "revision": s.st.PlanRevision, "subject_hash": subject, "policy": policy.String(), "channel": "reuse", "reused_from_revision": prior.Revision,
 			})
 			p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
 			return s.finalizeApproved(ctx, task, info, p)
 		}
+	}
+	if !policy.requiresHumanApproval(kind, task) {
+		// Bounded-autonomous checkpoints record an explicit engine decision bound to
+		// the same revision and subject hash so audit history and finalization stay
+		// identical to a human approval.
+		s.st.Approvals = append(s.st.Approvals, state.Approval{
+			Kind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision,
+			Decision: state.DecisionApproved, Feedback: "auto-approved by " + policy.String() + " approval policy",
+			Actor: state.ActorEngine, Policy: policy.String(), At: s.now(),
+		})
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventApproval, state.DecisionApproved, "", map[string]any{
+			"kind": kind, "revision": s.st.PlanRevision, "subject_hash": subject, "policy": policy.String(), "channel": "policy",
+		})
+		p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
+		return s.finalizeApproved(ctx, task, info, p)
 	}
 	token, err := newApprovalToken()
 	if err != nil {
@@ -203,7 +222,7 @@ func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info 
 		return err
 	}
 	s.emit(state.ActorHuman, task.Spec.Key, info.attempt, state.EventApproval, "requested", "", map[string]any{
-		"kind": kind, "revision": p.Revision, "subject_hash": subject, "summary": summary,
+		"kind": kind, "revision": p.Revision, "subject_hash": subject, "summary": summary, "policy": policy.String(),
 	})
 	if !s.e.prompter().Interactive() {
 		return s.awaiting(p)
@@ -273,6 +292,7 @@ func (s *session) completePendingApproval(ctx context.Context, p *state.Pending)
 				feedback = "unrecognized decision"
 			}
 		}
+		policy := s.approvalPolicy().String()
 		now := s.now()
 		s.st.Approvals = append(s.st.Approvals, state.Approval{
 			Kind:        p.ApprovalKind,
@@ -282,10 +302,11 @@ func (s *session) completePendingApproval(ctx context.Context, p *state.Pending)
 			Decision:    decision,
 			Feedback:    feedback,
 			Actor:       state.ActorHuman,
+			Policy:      policy,
 			At:          now,
 		})
 		s.emit(state.ActorHuman, p.Task, task.Attempts, state.EventApproval, decision, "", map[string]any{
-			"kind": p.ApprovalKind, "revision": p.Revision, "subject_hash": p.SubjectHash, "feedback": feedback, "channel": "tty",
+			"kind": p.ApprovalKind, "revision": p.Revision, "subject_hash": p.SubjectHash, "feedback": feedback, "channel": "tty", "policy": policy,
 		})
 	}
 	s.st.Pending = nil

@@ -1,6 +1,6 @@
 run: err=workflow <id> failed: policy violation: read-only task requirements changed files awaiting=false stopped=false
 --- events
-engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","approval_policy":"standard","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
 engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
 engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
 engine task=requirements attempt=1 policy/violation origin=MOCK {"violations":[{"detail":"read-only task changed repository files","kind":"read_only_integrity"}]}
@@ -10,6 +10,7 @@ engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"policy viol
 --- state
 {
  "Status": "failed",
+ "ApprovalPolicy": "standard",
  "PlanRevision": 1,
  "FallbackEnabled": false,
  "WarmWait": false,
