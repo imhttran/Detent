@@ -10,27 +10,32 @@ import (
 )
 
 type Metrics struct {
-	Workflows                  int               `json:"workflows"`
-	TerminalWorkflows          int               `json:"terminal_workflows"`
-	CompletedWorkflows         int               `json:"completed_workflows"`
-	FailedWorkflows            int               `json:"failed_workflows"`
-	SuccessRate                *float64          `json:"success_rate"`
-	TasksCompleted             int               `json:"tasks_completed"`
-	TasksFailed                int               `json:"tasks_failed"`
-	TaskSuccessRate            *float64          `json:"task_success_rate"`
-	RetryWorkflows             int               `json:"retry_workflows"`
-	RetryEvents                int               `json:"retry_events"`
-	RetryFrequency             *float64          `json:"retry_frequency"`
-	FallbackWorkflows          int               `json:"fallback_workflows"`
-	FallbackEvents             int               `json:"fallback_events"`
-	FallbackFrequency          *float64          `json:"fallback_frequency"`
-	RollbackWorkflows          int               `json:"rollback_workflows"`
-	RollbackEvents             int               `json:"rollback_events"`
-	RollbackFrequency          *float64          `json:"rollback_frequency"`
-	MTTRSeconds                *float64          `json:"mttr_seconds"`
-	RecoveredCount             int               `json:"recovered_count"`
-	UnrecoveredRecoveries      int               `json:"unrecovered_recoveries"`
-	EndToEndLatencySeconds     *float64          `json:"end_to_end_latency_seconds"`
+	Workflows              int      `json:"workflows"`
+	TerminalWorkflows      int      `json:"terminal_workflows"`
+	CompletedWorkflows     int      `json:"completed_workflows"`
+	FailedWorkflows        int      `json:"failed_workflows"`
+	SuccessRate            *float64 `json:"success_rate"`
+	TasksCompleted         int      `json:"tasks_completed"`
+	TasksFailed            int      `json:"tasks_failed"`
+	TaskSuccessRate        *float64 `json:"task_success_rate"`
+	RetryWorkflows         int      `json:"retry_workflows"`
+	RetryEvents            int      `json:"retry_events"`
+	RetryFrequency         *float64 `json:"retry_frequency"`
+	FallbackWorkflows      int      `json:"fallback_workflows"`
+	FallbackEvents         int      `json:"fallback_events"`
+	FallbackFrequency      *float64 `json:"fallback_frequency"`
+	RollbackWorkflows      int      `json:"rollback_workflows"`
+	RollbackEvents         int      `json:"rollback_events"`
+	RollbackFrequency      *float64 `json:"rollback_frequency"`
+	MTTRSeconds            *float64 `json:"mttr_seconds"`
+	RecoveredCount         int      `json:"recovered_count"`
+	UnrecoveredRecoveries  int      `json:"unrecovered_recoveries"`
+	EndToEndLatencySeconds *float64 `json:"end_to_end_latency_seconds"`
+	// ActiveLatencySeconds is end-to-end latency without operator waiting.
+	ActiveLatencySeconds       *float64          `json:"active_latency_seconds"`
+	OperatorWait               OperatorWait      `json:"operator_wait"`
+	ProviderSeconds            float64           `json:"provider_seconds"`
+	VerificationSeconds        float64           `json:"verification_seconds"`
 	TaskAttempts               int               `json:"task_attempts"`
 	AttemptsByOrigin           map[string]int    `json:"attempts_by_origin"`
 	AttemptsByProvider         map[string]int    `json:"attempts_by_provider"`
@@ -49,21 +54,22 @@ type Metrics struct {
 }
 
 type WorkflowSummary struct {
-	ID        string         `json:"id"`
-	Name      string         `json:"name,omitempty"`
-	Status    string         `json:"status"`
-	Origin    string         `json:"origin,omitempty"`
-	StartedAt string         `json:"started_at,omitempty"`
-	EndedAt   string         `json:"ended_at,omitempty"`
-	TasksDone int            `json:"tasks_completed"`
-	TasksFail int            `json:"tasks_failed"`
-	Retries   int            `json:"retry_events"`
-	Fallbacks int            `json:"fallback_events"`
-	Rollbacks int            `json:"rollback_events"`
-	Attempts  int            `json:"task_attempts"`
-	Origins   map[string]int `json:"attempts_by_origin,omitempty"`
-	Providers map[string]int `json:"attempts_by_provider,omitempty"`
-	Models    map[string]int `json:"attempts_by_model,omitempty"`
+	OperatorWait OperatorWait   `json:"operator_wait"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name,omitempty"`
+	Status       string         `json:"status"`
+	Origin       string         `json:"origin,omitempty"`
+	StartedAt    string         `json:"started_at,omitempty"`
+	EndedAt      string         `json:"ended_at,omitempty"`
+	TasksDone    int            `json:"tasks_completed"`
+	TasksFail    int            `json:"tasks_failed"`
+	Retries      int            `json:"retry_events"`
+	Fallbacks    int            `json:"fallback_events"`
+	Rollbacks    int            `json:"rollback_events"`
+	Attempts     int            `json:"task_attempts"`
+	Origins      map[string]int `json:"attempts_by_origin,omitempty"`
+	Providers    map[string]int `json:"attempts_by_provider,omitempty"`
+	Models       map[string]int `json:"attempts_by_model,omitempty"`
 }
 
 type recoveryRecord struct {
@@ -101,6 +107,7 @@ type workflowAccum struct {
 	taskOutcome  map[string]string
 	attemptsSeen map[string]*attemptRecord
 	records      []*attemptRecord
+	events       []Event
 	current      map[string]*attemptRecord // latest attempt per task
 }
 
@@ -180,6 +187,7 @@ func ComputeMetrics(events []Event) Metrics {
 			continue
 		}
 		a := get(e.Workflow)
+		a.events = append(a.events, e)
 		switch e.Type {
 		case EventWorkflowStarted:
 			if a.start.IsZero() {
@@ -367,6 +375,7 @@ func ComputeMetrics(events []Event) Metrics {
 	var mttrSum float64
 	var e2eSum float64
 	var e2eCount int
+	var activeSum float64
 	for _, id := range order {
 		a := workflows[id]
 		ws := WorkflowSummary{
@@ -383,6 +392,11 @@ func ComputeMetrics(events []Event) Metrics {
 			Providers: a.providers,
 			Models:    a.models,
 		}
+		ws.OperatorWait = operatorWait(a.events)
+		m.OperatorWait.add(ws.OperatorWait)
+		providerSeconds, verificationSeconds := recordedSeconds(a.events)
+		m.ProviderSeconds += providerSeconds
+		m.VerificationSeconds += verificationSeconds
 		if !a.start.IsZero() {
 			ws.StartedAt = a.start.UTC().Format(time.RFC3339Nano)
 		}
@@ -407,6 +421,7 @@ func ComputeMetrics(events []Event) Metrics {
 				d := a.terminalAt.Sub(a.start).Seconds()
 				if d >= 0 {
 					e2eSum += d
+					activeSum += max(d-ws.OperatorWait.TotalSeconds, 0)
 					e2eCount++
 				}
 			}
@@ -484,6 +499,8 @@ func ComputeMetrics(events []Event) Metrics {
 	if e2eCount > 0 {
 		v := e2eSum / float64(e2eCount)
 		m.EndToEndLatencySeconds = &v
+		active := activeSum / float64(e2eCount)
+		m.ActiveLatencySeconds = &active
 	}
 	return m
 }
