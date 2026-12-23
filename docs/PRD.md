@@ -38,7 +38,7 @@ A target repository provides `detent.json` at its root with strict JSON validati
 - `protected_paths`: additional paths protected from agent edits on top of the built-in protected set.
 - `brownfield_paths`: existing paths that trigger optional impact analysis, together with brownfield request wording.
 
-The target repository is the current working directory; runtime state lives in its gitignored `var/`. Detent skills are loaded from the Detent checkout (`DETENT_HOME` or executable ancestors), not from the target repository.
+The target repository is the current working directory; runtime state lives in its gitignored `var/`. Detent skills are loaded from the Detent checkout (`DETENT_HOME` or executable ancestors), not from the target repository. Configured command executables use the workflow's resolution rules: a relative path containing `/` must remain inside the workspace, a bare name resolves on the cache-isolated workflow PATH, and an absolute path is used as given.
 
 ### FR-3 Providers
 
@@ -69,6 +69,7 @@ The target repository is the current working directory; runtime state lives in i
 
 ### FR-6 Verification and release
 
+- Before warm-up, baseline, or any provider dispatch, `run` and `resume` run an infrastructure preflight against the actual workflow workspace and verification configuration: workspace, cache, and temp paths; every configured command executable with the workflow's workspace-relative and PATH resolution; the verification sandbox profile; writable workspace, cache, temp, and tool cache directories under the sandbox; and denial of writes outside them. An invalid verification configuration, missing toolchain, workspace path failure, or sandbox failure stops as an infrastructure failure before provider dispatch and is never retried or passed to fallback.
 - Every mutating task runs configured `format` (if any), policy checks, configured `verify`, and baseline source-conflict checks; failures roll back and feed retry/fallback logic.
 - Read-only tasks are verified to leave the workspace clean.
 - Release runs configured `verify_all`, then requires human approval of the cumulative diff hash.
@@ -77,7 +78,7 @@ The target repository is the current working directory; runtime state lives in i
 ### FR-7 Retry, fallback, rollback, replanning, and recovery
 
 - Per-task attempts are bounded (1–3, default 2) with corrective feedback. Provider failures are classified as quota (429/rate-limit/usage-limit), availability (transient 5xx/network/timeout), or task failures (invalid output, verification, result, policy); retry, fallback, `task_failed`, and `provider_cooldown` events record the classification.
-- Deterministic failures retry primary only; policy/permission failures fail immediately; infrastructure failures fail without retry/fallback.
+- Deterministic failures retry primary only; policy/permission failures fail immediately; infrastructure failures—including pre-dispatch preflight, warm-up, and baseline failures—fail without retry/fallback.
 - Only timeout/unavailable/quota failures are fallback-eligible after primary attempts are exhausted and fallback is enabled. Provider retry-after/reset hints are respected with a bounded cooldown (`DETENT_MAX_COOLDOWN`, default 2m; `DETENT_QUOTA_COOLDOWN`, default 30s when a quota error has no hint), persisted in workflow state and shared across concurrent tasks; cooldown expiry returns dispatch to the profile, and when the requested reset exceeds the bound, eligible configured fallback can run before remaining primary attempts without increasing attempt budgets. Review tasks never use fallback: reviewer invalid configuration, unavailable providers, timeouts, invalid output, and other reviewer failures fail the review gate closed.
 - Mutating failures, policy violations, verification failures, rejected/stale approvals, and graceful stops restore the last workspace checkpoint.
 - Review `CHANGES_REQUIRED` or changed upstream artifact digests trigger at most one replan (two plan revisions total) with fresh approval. Follow-up reviews after remediation or replanning use the same configured reviewer binding as the initial review.

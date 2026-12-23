@@ -49,7 +49,22 @@ func TestSandboxBaselineVerify(t *testing.T) {
 		t.Fatalf("sandbox: %v", err)
 	}
 	ctx := context.Background()
+	if err := sb.ValidatePaths(); err != nil {
+		t.Fatalf("validate sandbox paths: %v", err)
+	}
+	for _, p := range sb.RunContextProbes(ctx) {
+		if !p.Passed {
+			t.Fatalf("sandbox context probe %s failed: %s", p.Name, p.Detail)
+		}
+	}
 	verify := filepath.Join(ws.Dir, "scripts", "verify.sh")
+	resolved, err := sb.ResolveExecutable("./scripts/verify.sh")
+	if err != nil || resolved != verify {
+		t.Fatalf("resolve executable = %q, %v, want %q", resolved, err, verify)
+	}
+	if err := sb.CheckExecutable(ctx, resolved); err != nil {
+		t.Fatalf("check executable in sandbox: %v", err)
+	}
 	verifyAll := filepath.Join(ws.Dir, "scripts", "verify-all.sh")
 	warm, err := sb.Warm(ctx, 2*time.Minute, filepath.Join(ws.CacheDir, "warm.log"), []string{verifyAll})
 	if err != nil {

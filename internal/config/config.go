@@ -75,20 +75,22 @@ func Parse(data []byte) (Target, error) {
 	return t, nil
 }
 
-func validate(t Target) error {
-	if err := validateCommand("verification.verify", t.Verification.Verify); err != nil {
+// Validate checks the configured verification command argv arrays and
+// infrastructure output patterns.
+func (v Verification) Validate() error {
+	if err := validateCommand("verification.verify", v.Verify); err != nil {
 		return err
 	}
-	if err := validateCommand("verification.verify_all", t.Verification.VerifyAll); err != nil {
+	if err := validateCommand("verification.verify_all", v.VerifyAll); err != nil {
 		return err
 	}
 	for _, c := range []struct {
 		name string
 		argv []string
 	}{
-		{"verification.warm", t.Verification.Warm},
-		{"verification.baseline", t.Verification.Baseline},
-		{"verification.format", t.Verification.Format},
+		{"verification.warm", v.Warm},
+		{"verification.baseline", v.Baseline},
+		{"verification.format", v.Format},
 	} {
 		if len(c.argv) > 0 {
 			if err := validateCommand(c.name, c.argv); err != nil {
@@ -96,10 +98,17 @@ func validate(t Target) error {
 			}
 		}
 	}
-	for _, p := range t.Verification.InfrastructurePatterns {
+	for _, p := range v.InfrastructurePatterns {
 		if strings.TrimSpace(p) == "" || strings.ContainsRune(p, 0) {
 			return fmt.Errorf("verification.infrastructure_patterns contains an invalid empty pattern")
 		}
+	}
+	return nil
+}
+
+func validate(t Target) error {
+	if err := t.Verification.Validate(); err != nil {
+		return err
 	}
 	for _, r := range t.Reports {
 		if err := validateRelative("reports", r); err != nil {
