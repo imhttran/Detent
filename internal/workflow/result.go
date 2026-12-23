@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -260,7 +262,7 @@ func (s *session) processReviewChanges(ctx context.Context, task *state.TaskStat
 		"provider": resp.Provider, "model": resp.Model, "duration_ms": resp.Duration, "artifacts": len(result.Artifacts), "review_independent": info.reviewIndependent,
 	})
 	feedback := result.Summary + "\n" + strings.Join(result.Findings, "\n")
-	return s.triggerReplan(ctx, info, "review_changes_required", feedback)
+	return s.triggerReplan(ctx, info, "review_changes_required", feedback, s.reuseCandidates(result.AffectedTasks))
 }
 
 func (s *session) processReleaseReady(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
@@ -302,6 +304,13 @@ func (s *session) processPlan(ctx context.Context, task *state.TaskState, info a
 	}
 	subject := PlanDigest(result.Tasks)
 	summary := fmt.Sprintf("Approve plan revision %d (digest %s): %s", s.st.PlanRevision, subject, summarizePlan(result.Tasks))
+	reused, err := s.reusableIn(result.Tasks)
+	if err != nil {
+		return err
+	}
+	if len(reused) > 0 {
+		summary += "\nCompleted tasks reused without rerunning: " + strings.Join(slices.Sorted(maps.Keys(reused)), ", ")
+	}
 	return s.approvalGate(ctx, task, info, state.ApprovalPlan, subject, summary)
 }
 
@@ -391,6 +400,13 @@ func (s *session) processReadOnlyResult(ctx context.Context, task *state.TaskSta
 func (s *session) finishTask(ctx context.Context, task *state.TaskState, info attemptInfo, outcome string, resp *provider.Response, extra map[string]any) error {
 	task.Status = state.TaskDone
 	s.completeRecovery(task)
+	if task.Spec.Mutating {
+		hash, err := s.inputHash(task.Spec)
+		if err != nil {
+			return err
+		}
+		task.InputHash = hash
+	}
 	upstreamChanged := false
 	if seedKeys[task.Spec.Key] && task.Spec.Key != "planning" && s.st.PlanDigest != "" {
 		expected := s.st.PlanUpstream[task.Spec.Key]
@@ -428,7 +444,7 @@ func (s *session) finishTask(ctx context.Context, task *state.TaskState, info at
 	}
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskCompleted, outcome, info.origin, detail)
 	if upstreamChanged {
-		return s.triggerReplan(ctx, info, "upstream_"+task.Spec.Key+"_changed", fmt.Sprintf("Upstream artifact %q changed after rerun (old %s, new %s).", task.Spec.Key, s.st.PlanUpstream[task.Spec.Key], task.LastArtifactHash))
+		return s.triggerReplan(ctx, info, "upstream_"+task.Spec.Key+"_changed", fmt.Sprintf("Upstream artifact %q changed after rerun (old %s, new %s).", task.Spec.Key, s.st.PlanUpstream[task.Spec.Key], task.LastArtifactHash), nil)
 	}
 	return nil
 }
@@ -587,7 +603,7 @@ func describeViolations(v []workspace.PolicyViolation) string {
 	return strings.Join(parts, ", ")
 }
 
-func (s *session) triggerReplan(ctx context.Context, info attemptInfo, reason, feedback string) error {
+func (s *session) triggerReplan(ctx context.Context, info attemptInfo, reason, feedback string, reusable []state.TaskState) error {
 	if s.st.PlanRevision >= 2 {
 		s.emit(state.ActorEngine, info.key, info.attempt, state.EventReplan, "limit_reached", "", map[string]any{
 			"reason": reason, "plan_revision": s.st.PlanRevision,
@@ -605,6 +621,7 @@ func (s *session) triggerReplan(ctx context.Context, info attemptInfo, reason, f
 	}
 	s.st.Tasks = kept
 	s.st.CandidatePlan = nil
+	s.st.ReusableTasks = reusable
 	if planning := s.st.Task("planning"); planning != nil {
 		planning.Status = state.TaskPending
 		planning.Attempts = 0

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -93,7 +94,28 @@ func BuildPrompt(o PromptOptions) (string, error) {
 			}
 			write("\n")
 		}
+		if len(o.State.ReusableTasks) > 0 {
+			specs := make([]state.TaskSpec, len(o.State.ReusableTasks))
+			for i, t := range o.State.ReusableTasks {
+				specs[i] = t.Spec
+			}
+			data, err := json.Marshal(specs)
+			if err != nil {
+				return "", fmt.Errorf("prompt: reusable tasks: %w", err)
+			}
+			write("The review left these completed tasks unaffected. Include each one exactly as written so it is not redone, and do not give a new or changed task an overlapping `write_scope` unless its work must change:\n%s\n\n", data)
+		}
 		write("Prefer the simplest reliable decomposition. Independent read-only tasks (for example correctness and security reviews) may share dependencies and run in parallel; mutating tasks run exclusively. Do not plan commits, pushes, or evidence documents.\n\n")
+	}
+
+	if o.Task.Spec.Skill == "review" {
+		write("## Affected tasks\n\nWhen returning `CHANGES_REQUIRED`, set `affected_tasks` to the key of every code-changing task your blocking findings fault. Unlisted tasks may be kept without rerunning, so omit `affected_tasks` entirely if you are unsure. Code-changing tasks:\n")
+		for _, t := range o.State.Tasks {
+			if t.Spec.Mutating {
+				write("- `%s` (writes %s)\n", t.Spec.Key, quotePaths(t.Spec.WriteScope))
+			}
+		}
+		write("\n")
 	}
 
 	write("## Recorded clarifications\n\n")

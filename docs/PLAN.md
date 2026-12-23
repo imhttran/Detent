@@ -50,6 +50,10 @@ Added optional `planning_constraints` to `detent.json` so operators can declare 
 
 Added optional explicit GitHub issue input (`detent run --issue owner/repo#N` or canonical issue URL) resolved before workflow state, workspace, or provider work, with sanitized, bounded, explicitly untrusted issue-text framing in requests and prompts. Added least-privilege token resolution (`DETENT_GITHUB_TOKEN` from process env or trusted `.env`, then `GH_TOKEN`/`GITHUB_TOKEN`), a bounded standard-library GitHub REST client that only reads the linked issue and its comments and creates comments on that same issue over HTTPS with redirects refused, and workflow state/event linkage (`issue_linked`, issue record, publish authorization, offline mock path). `--issue-publish` publishes generic, idempotent progress (started, awaiting human, stopped) and result (completed, failed) comments keyed by persisted update and hidden marker; duplicate invocation is deduplicated, failed updates are recorded redacted and retried without failing workflows, and no other issue is modified. `--github-mock <file>` provides a deterministic offline mock; GitHub pull request lifecycle remains deferred (issue #16).
 
+## 1j. Selective replanning (issue #8)
+
+A rejecting review may name the affected tasks in `affected_tasks`. Completed mutating tasks it did not name are reused in the new revision when their spec, inputs, plan dependencies, write scope, and approval binding still hold; read-only tasks rerun, and `strict` policy or upstream-change replans reuse nothing. See D26.
+
 ## 2. Current verification gates
 
 - `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass for tests, race detection, and coverage, and build verification.
@@ -65,7 +69,6 @@ The following enhancements are explicitly deferred and are **not implemented** i
 
 | Item                                                 | Status   | Scope summary                                                                                                                      |
 | ---------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Selective replanning                                 | Deferred | Replan only affected tasks rather than rerunning the entire task graph after upstream changes or review changes.                   |
 | GitHub Issues and pull request integration           | Partial  | Explicit issue input and authorized progress/result comments implemented (issue #15, D25); issue edits and pull request lifecycle remain deferred (issue #16). |
 | Improved one-shot execution                          | Deferred | Refine provider one-shot prompt/result handling and diagnostics without adding a custom agent loop.                                |
 | Noninteractive clarification                         | Deferred | Operator-side answer submission for clarification checkpoints beyond the current TTY-only path.                                    |

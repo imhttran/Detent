@@ -142,6 +142,8 @@ type Result struct {
 	Findings      []string          `json:"findings"`
 	OpenQuestions []string          `json:"open_questions"`
 	Tasks         []state.TaskSpec  `json:"tasks"`
+	// AffectedTasks is optional: the plan tasks a rejecting review faults.
+	AffectedTasks []string `json:"affected_tasks,omitempty"`
 }
 
 func statusesFor(skillName string) []string {
@@ -258,6 +260,9 @@ func ValidateResult(skillName string, res Result, planning bool) error {
 	if planning && res.Status == "COMPLETED" && len(res.Tasks) == 0 {
 		return fmt.Errorf("result: planning COMPLETED requires a non-empty tasks array")
 	}
+	if len(res.AffectedTasks) > 0 && (skillName != "review" || res.Status != "CHANGES_REQUIRED") {
+		return fmt.Errorf("result: affected_tasks is only allowed on a review with status CHANGES_REQUIRED")
+	}
 	blocking := HasBlockingFinding(res.Findings)
 	hasQuestions := len(res.OpenQuestions) > 0
 	if (skillName == "review" && res.Status == "APPROVED") || (skillName == "release" && res.Status == "READY") {
@@ -298,6 +303,7 @@ const schemaTemplate = `{
     },
     "findings": {"type": "array", "items": {"type": "string"}},
     "open_questions": {"type": "array", "items": {"type": "string"}},
+    "affected_tasks": {"type": "array", "items": {"type": "string"}},
     "tasks": {
       "type": "array",
       "items": {

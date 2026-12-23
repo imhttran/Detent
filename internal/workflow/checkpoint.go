@@ -354,7 +354,9 @@ func (s *session) approvalInfo(task *state.TaskState) attemptInfo {
 func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, info attemptInfo, p *state.Pending) error {
 	switch p.ApprovalKind {
 	case state.ApprovalPlan:
-		s.applyCandidatePlan()
+		if err := s.applyCandidatePlan(); err != nil {
+			return err
+		}
 		t := s.st.Task(p.Task)
 		if t != nil {
 			t.Status = state.TaskDone
@@ -420,8 +422,12 @@ func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, i
 	}
 }
 
-func (s *session) applyCandidatePlan() {
+func (s *session) applyCandidatePlan() error {
 	specs := normalizeSpecs(s.st.CandidatePlan)
+	reused, err := s.reusableIn(specs)
+	if err != nil {
+		return err
+	}
 	s.st.PlanDigest = PlanDigest(specs)
 	s.st.PlanUpstream = map[string]string{}
 	for _, key := range []string{"requirements", "impact", "architecture"} {
@@ -430,6 +436,10 @@ func (s *session) applyCandidatePlan() {
 		}
 	}
 	for _, spec := range specs {
+		if old, ok := reused[spec.Key]; ok {
+			s.reuseTask(old)
+			continue
+		}
 		s.st.Tasks = append(s.st.Tasks, state.TaskState{
 			Spec:     spec,
 			Status:   state.TaskPending,
@@ -437,7 +447,9 @@ func (s *session) applyCandidatePlan() {
 		})
 	}
 	s.st.CandidatePlan = nil
+	s.st.ReusableTasks = nil
 	assignFaults(s.st)
+	return nil
 }
 
 func (s *session) completePendingClarification(ctx context.Context, p *state.Pending) error {

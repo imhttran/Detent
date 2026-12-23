@@ -89,6 +89,8 @@ type TaskState struct {
 	DurationMS          int64      `json:"duration_ms,omitempty"`
 	LastArtifactHash    string     `json:"last_artifact_hash,omitempty"`
 	RecoveryID          string     `json:"recovery_id,omitempty"`
+	// InputHash fingerprints a completed mutating task's inputs for reuse.
+	InputHash string `json:"input_hash,omitempty"`
 }
 
 type Approval struct {
@@ -209,16 +211,18 @@ type State struct {
 	PlanDigest            string               `json:"plan_digest,omitempty"`
 	PlanUpstream          map[string]string    `json:"plan_upstream,omitempty"`
 	CandidatePlan         []TaskSpec           `json:"candidate_plan,omitempty"`
-	CreatedAt             time.Time            `json:"created_at"`
-	UpdatedAt             time.Time            `json:"updated_at"`
-	Tasks                 []TaskState          `json:"tasks"`
-	Approvals             []Approval           `json:"approvals"`
-	Clarifications        []Clarification      `json:"clarifications"`
-	Artifacts             []ArtifactRef        `json:"artifacts"`
-	Pending               *Pending             `json:"pending,omitempty"`
-	Faults                []FaultSpec          `json:"faults,omitempty"`
-	Issue                 *IssueLink           `json:"issue,omitempty"`
-	IssueUpdates          []IssueUpdate        `json:"issue_updates,omitempty"`
+	// ReusableTasks holds completed tasks a replan may carry forward.
+	ReusableTasks  []TaskState     `json:"reusable_tasks,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+	Tasks          []TaskState     `json:"tasks"`
+	Approvals      []Approval      `json:"approvals"`
+	Clarifications []Clarification `json:"clarifications"`
+	Artifacts      []ArtifactRef   `json:"artifacts"`
+	Pending        *Pending        `json:"pending,omitempty"`
+	Faults         []FaultSpec     `json:"faults,omitempty"`
+	Issue          *IssueLink      `json:"issue,omitempty"`
+	IssueUpdates   []IssueUpdate   `json:"issue_updates,omitempty"`
 }
 
 func NewState(id, request, provider, origin string, now time.Time) *State {
