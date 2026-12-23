@@ -169,6 +169,11 @@ func (t *TerminalPrompter) Clarify(ctx context.Context, task string, questions [
 }
 
 func readLineContext(ctx context.Context, reader *bufio.Reader) (string, error) {
+	// Cancellation wins over waiting input: select alone picks at random when
+	// both are ready, so check before reading and again after.
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	type lineRes struct {
 		line string
 		err  error
@@ -182,6 +187,9 @@ func readLineContext(ctx context.Context, reader *bufio.Reader) (string, error) 
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case res := <-ch:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if res.err != nil {
 			if res.err == io.EOF && strings.TrimSpace(res.line) != "" {
 				return res.line, nil

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -73,10 +74,23 @@ func TestTerminalPrompterClarifyAndErrors(t *testing.T) {
 	// Context cancellation interrupts a waiting prompt.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	blocked := &TerminalPrompter{In: strings.NewReader("yes\n"), Out: &out, TTYCheck: func() bool { return true }}
-	if _, _, err := blocked.Approve(ctx, ApprovalPrompt{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context cancellation, got %v", err)
+	// lateDone lets the input arrive before select looks, so both cases are ready.
+	// Repeated because select then picks at random.
+	for range 100 {
+		blocked := &TerminalPrompter{In: strings.NewReader("yes\n"), Out: &out, TTYCheck: func() bool { return true }}
+		if _, _, err := blocked.Approve(lateDone{ctx}, ApprovalPrompt{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context cancellation, got %v", err)
+		}
 	}
+}
+
+type lateDone struct{ context.Context }
+
+func (c lateDone) Done() <-chan struct{} {
+	for range 100 {
+		runtime.Gosched()
+	}
+	return c.Context.Done()
 }
 
 func TestAwaitingHumanErrorMessage(t *testing.T) {
