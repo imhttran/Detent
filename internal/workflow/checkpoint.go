@@ -165,6 +165,9 @@ func (s *session) cleanWorkspaceForStale(reason string) error {
 
 func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info attemptInfo, kind, subject, summary string) error {
 	policy := s.approvalPolicy()
+	if s.st.Pending != nil {
+		return fmt.Errorf("workflow: task %s requires an approval checkpoint while workflow %s already has a pending %s checkpoint", task.Spec.Key, s.st.ID, s.st.Pending.Kind)
+	}
 	if existing := s.st.FindApproval(kind, task.Spec.Key, subject, s.st.PlanRevision); existing != nil && existing.Decision == state.DecisionApproved {
 		p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
 		return s.finalizeApproved(ctx, task, info, p)

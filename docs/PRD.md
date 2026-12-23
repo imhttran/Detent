@@ -25,7 +25,7 @@ Non-goals:
 
 - Seed tasks are `requirements`, optional `impact` for brownfield work, `architecture`, and `planning`.
 - Planning returns a task graph validated before approval: valid canonical skills, unique task keys with no seed collisions, acyclic dependencies, required lifecycle coverage (`implementation`, `testing`, `documentation`, `review`, `release`), at least one mutating implementation, exactly one read-only release task that transitively depends on every other planned task, valid retry budgets (1–3), valid write scopes, and scopes within operator-authorized write scopes.
-- Dependency-ready read-only tasks execute in batches of at most two; any ready mutating or `high_impact` task runs exclusively. Batch results synchronize before dependency advancement.
+- Dependency-ready read-only tasks execute in batches of at most two; any ready mutating, `high_impact`, or approval-requiring task runs exclusively so parallel batches never create competing pending approval checkpoints. Batch results synchronize before dependency advancement.
 - Each provider task runs in a fresh context and returns strict JSON matching the skill result contract.
 
 ### FR-2 Target configuration

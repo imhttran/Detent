@@ -118,6 +118,93 @@ func TestInvalidPersistedApprovalPolicyFailsClosed(t *testing.T) {
 	})
 }
 
+func TestSelectBatchSerializesApprovalRequiringTasksUnderStrict(t *testing.T) {
+	t.Parallel()
+	a := &state.TaskState{Spec: state.TaskSpec{Key: "requirements"}}
+	b := &state.TaskState{Spec: state.TaskSpec{Key: "impact"}}
+	batch := selectBatchWithPolicy([]*state.TaskState{a, b}, ApprovalPolicyStrict)
+	if len(batch) != 1 || batch[0] != a {
+		t.Fatalf("strict batch = %+v, want only the first approval-requiring task", batch)
+	}
+	batch = selectBatchWithPolicy([]*state.TaskState{a, b}, ApprovalPolicyStandard)
+	if len(batch) != 2 {
+		t.Fatalf("standard read-only batch = %+v, want both parallel tasks", batch)
+	}
+}
+
+func TestStrictApprovalPolicySerializesParallelReadOnlyCheckpoints(t *testing.T) {
+	t.Parallel()
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
+	nonTTY := &fakePrompter{interactive: false}
+	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, nonTTY, false)
+	opts := mockRunOptions(varRoot)
+	opts.Request = "Brownfield change to the existing project."
+	opts.ApprovalPolicy = string(ApprovalPolicyStrict)
+	st, err := eng.Run(context.Background(), opts)
+	if !errors.Is(err, ErrAwaitingHuman) || st.Pending == nil || st.Pending.Kind != "approval" || st.Pending.ApprovalKind != state.ApprovalTask || st.Pending.Task != "requirements" {
+		t.Fatalf("first checkpoint = err=%v pending=%+v, want requirements task approval", err, st.Pending)
+	}
+	var awe *AwaitingHumanError
+	if !errors.As(err, &awe) || awe.ApprovalToken != st.Pending.ApprovalToken || awe.Task != "requirements" {
+		t.Fatalf("awaiting error does not match pending checkpoint: err=%v pending=%+v", awe, st.Pending)
+	}
+	if impact := st.Task("impact"); impact == nil || impact.Status != state.TaskPending || impact.Attempts != 0 {
+		t.Fatalf("parallel sibling impact must not run or overwrite pending: %+v", impact)
+	}
+	if got := len(prov.CallsFor("impact")); got != 0 {
+		t.Fatalf("impact provider calls = %d, want 0 while requirements awaits approval", got)
+	}
+	firstToken := st.Pending.ApprovalToken
+	st, err = eng.RecordDecision(context.Background(), pendingDecision(st, state.DecisionApproved))
+	if err != nil {
+		t.Fatalf("approve requirements: %v", err)
+	}
+	eng = newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, nonTTY, false)
+	st, err = eng.Resume(context.Background(), st.ID)
+	if !errors.Is(err, ErrAwaitingHuman) || st.Pending == nil || st.Pending.ApprovalKind != state.ApprovalTask || st.Pending.Task != "impact" {
+		t.Fatalf("second checkpoint = err=%v pending=%+v, want impact task approval", err, st.Pending)
+	}
+	if st.Pending.ApprovalToken == firstToken {
+		t.Fatalf("second checkpoint reused the first token")
+	}
+	if req := st.Task("requirements"); req == nil || req.Status != state.TaskDone {
+		t.Fatalf("requirements not completed after approval: %+v", req)
+	}
+	// Finish the strict workflow through the operator path, approving every
+	// checkpoint. This also proves the approved sibling remains runnable.
+	for i := 0; i < 20; i++ {
+		if st.Pending == nil {
+			break
+		}
+		pending := st.Pending
+		st, err = eng.RecordDecision(context.Background(), pendingDecision(st, state.DecisionApproved))
+		if err != nil {
+			t.Fatalf("decision %d for %s: %v", i, pending.ApprovalKind, err)
+		}
+		eng = newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, nonTTY, false)
+		st, err = eng.Resume(context.Background(), st.ID)
+		if err != nil && !errors.Is(err, ErrAwaitingHuman) {
+			t.Fatalf("resume %d: %v", i, err)
+		}
+	}
+	if st.Status != state.StatusCompleted || err != nil {
+		t.Fatalf("strict workflow did not complete through checkpoints: status=%s err=%v pending=%+v", st.Status, err, st.Pending)
+	}
+	approved := map[string]bool{}
+	for _, a := range st.Approvals {
+		if a.Kind == state.ApprovalTask && a.Actor == state.ActorHuman && a.Decision == state.DecisionApproved {
+			approved[a.Task] = true
+		}
+	}
+	for _, key := range []string{"requirements", "impact"} {
+		if !approved[key] {
+			t.Fatalf("strict policy did not collect a human decision for parallel task %s: %+v", key, st.Approvals)
+		}
+	}
+}
+
 func TestBoundedAutonomousApprovalPolicyAutoApprovesDesignAndPlan(t *testing.T) {
 	t.Parallel()
 	repo := setupRepo(t)

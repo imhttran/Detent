@@ -837,7 +837,7 @@ func (s *session) run(ctx context.Context) (*state.State, error) {
 			}
 			return s.st, err
 		}
-		batch := selectBatch(ready)
+		batch := s.selectBatch(ready)
 		infos, err := s.prepareBatch(batch)
 		if err != nil {
 			return s.st, err
@@ -916,9 +916,17 @@ func (s *session) readyTasks() []*state.TaskState {
 	return ready
 }
 
-func selectBatch(ready []*state.TaskState) []*state.TaskState {
+func (s *session) selectBatch(ready []*state.TaskState) []*state.TaskState {
+	return selectBatchWithPolicy(ready, s.approvalPolicy())
+}
+
+// selectBatchWithPolicy runs mutating, high-impact, and approval-requiring tasks
+// exclusively. A batch must never produce two pending approval checkpoints: the
+// workflow stores one Pending record, so a second result would overwrite the
+// first decision and strand its task.
+func selectBatchWithPolicy(ready []*state.TaskState, policy ApprovalPolicy) []*state.TaskState {
 	for _, t := range ready {
-		if t.Spec.Mutating || t.Spec.HighImpact {
+		if t.Spec.Mutating || t.Spec.HighImpact || policy.requiresHumanApproval(state.ApprovalTask, t) {
 			return []*state.TaskState{t}
 		}
 	}
@@ -930,6 +938,10 @@ func selectBatch(ready []*state.TaskState) []*state.TaskState {
 		}
 	}
 	return batch
+}
+
+func selectBatch(ready []*state.TaskState) []*state.TaskState {
+	return selectBatchWithPolicy(ready, ApprovalPolicyStandard)
 }
 
 func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) {
