@@ -53,9 +53,10 @@ The target repository is the current working directory; runtime state lives in i
 
 ### FR-4 Approvals and clarifications
 
-- Design, task graph, high-impact task diff/artifact, and release readiness always require human approval.
-- Decisions bind to workflow ID, plan revision, checkpoint kind, subject hash, and task where present; stale or duplicate approvals are rejected.
-- A `task` approval may be reused across plan revisions only for the same task and identical subject hash after a prior approval, recorded as a new engine-actor approval at the current revision; an empty-diff high-impact mutating task skips its task checkpoint. Design, plan, and release approvals are never reused or skipped (D19).
+- Approval checkpoints follow an operator-selected policy validated before execution and persisted with the workflow, every approval decision, and start/resume/approval events: `strict` requires a human decision at design, plan, every task, and release checkpoints (disabling D19 task reuse and empty-diff skips); `standard` (default) requires human design, plan, high-impact task, and release approvals; `bounded_autonomous` auto-approves read-only design and plan checkpoints bound to the same revision and subject hash while keeping high-impact task and release approvals human-required.
+- Decisions bind to workflow ID, plan revision, checkpoint kind, subject hash, and task where present, and record the workflow approval policy; stale, duplicate, mismatched, or unauthorized approvals are rejected under every policy.
+- A `task` approval may be reused across plan revisions only for the same task and identical subject hash after a prior approval, recorded as a new engine-actor approval at the current revision; an empty-diff high-impact mutating task skips its task checkpoint. Design, plan, and release approvals are never reused or skipped (D19). Reuse and empty-diff skips apply to `standard` and `bounded_autonomous`; `strict` requires fresh human decisions.
+- Policy profiles never bypass write-scope, authorized-scope, protected-path, secret, read-only integrity, stale-approval, or `apply` authorization gates; high-impact task and release approvals remain mandatory human boundaries in every profile (D22).
 - Interactive decisions use a TTY prompt. Noninteractive `approve`/`reject` require the pending checkpoint's per-checkpoint operator token, stored only in engine state and never exposed to provider environments or prompts.
 - Any result with `open_questions` creates a clarification checkpoint, blocks dependent work, rolls back mutating edits, does not consume an attempt, and permits at most two rounds per task per revision. Clarification answers currently require a TTY.
 

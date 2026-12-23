@@ -1,28 +1,28 @@
 run: err=<nil> awaiting=false stopped=false
 --- events
-engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
+engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","approval_policy":"standard","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
 engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
 engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
 engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
-human task=architecture attempt=1 approval/requested origin= {"kind":"design","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
-human task=architecture attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"design","revision":1,"subject_hash":"<hex>"}
+human task=architecture attempt=1 approval/requested origin= {"kind":"design","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
+human task=architecture attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"design","policy":"standard","revision":1,"subject_hash":"<hex>"}
 engine task=architecture attempt=1 task_completed/COMPLETED origin=MOCK {"artifact_hash":"<hex>","model":"mock-model","provider":"mock"}
 engine task=planning attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"planning"}
-human task=planning attempt=1 approval/requested origin= {"kind":"plan","revision":1,"subject_hash":"<hex>","summary":"Approve plan revision 1 (digest <hex>): impl[implementation,mutating,attempts=2,high_impact=true,deps=] write_scope=README.md objective=Implement the feature; tests[testing,read-only,attempts=2,high_impact=false,deps=impl] write_scope=none objective=Add tests; docs[documentation,mutating,attempts=2,high_impact=false,deps=impl] write_scope=README.md objective=Update docs; review[review,read-only,attempts=2,high_impact=false,deps=docs|tests] write_scope=none objective=Review the change; release[release,read-only,attempts=2,high_impact=false,deps=review] write_scope=none objective=Assess release readiness"}
-human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","revision":1,"subject_hash":"<hex>"}
+human task=planning attempt=1 approval/requested origin= {"kind":"plan","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve plan revision 1 (digest <hex>): impl[implementation,mutating,attempts=2,high_impact=true,deps=] write_scope=README.md objective=Implement the feature; tests[testing,read-only,attempts=2,high_impact=false,deps=impl] write_scope=none objective=Add tests; docs[documentation,mutating,attempts=2,high_impact=false,deps=impl] write_scope=README.md objective=Update docs; review[review,read-only,attempts=2,high_impact=false,deps=docs|tests] write_scope=none objective=Review the change; release[release,read-only,attempts=2,high_impact=false,deps=review] write_scope=none objective=Assess release readiness"}
+human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","policy":"standard","revision":1,"subject_hash":"<hex>"}
 engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mock-model","plan_digest":"<hex>","plan_revision":1,"provider":"mock"}
 engine task=impl attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
 engine task=impl attempt=1 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}
-human task=impl attempt=1 approval/requested origin= {"kind":"task","revision":1,"subject_hash":"<hex>","summary":"Approve high-impact mutating task \"impl\" staged diff (sha256 <hex>, plan revision 1)."}
-human task=impl attempt=1 approval/rejected origin= {"channel":"tty","feedback":"not this diff","kind":"task","revision":1,"subject_hash":"<hex>"}
+human task=impl attempt=1 approval/requested origin= {"kind":"task","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve high-impact mutating task \"impl\" staged diff (sha256 <hex>, plan revision 1)."}
+human task=impl attempt=1 approval/rejected origin= {"channel":"tty","feedback":"not this diff","kind":"task","policy":"standard","revision":1,"subject_hash":"<hex>"}
 engine task=impl attempt=1 rollback/rolled_back origin=MOCK {"reason":"approval_rejected"}
 engine task=impl attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"classification":"approval","feedback":"not this diff","model":"","provider":"","reason":"approval_rejected"}
 engine task=impl attempt=1 recovery_started/started origin= {"method":"retry","reason":"approval_rejected","recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
 engine task=impl attempt=2 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}
-human task=impl attempt=2 approval/requested origin= {"kind":"task","revision":1,"subject_hash":"<hex>","summary":"Approve high-impact mutating task \"impl\" staged diff (sha256 <hex>, plan revision 1)."}
-human task=impl attempt=2 approval/approved origin= {"channel":"tty","feedback":"","kind":"task","revision":1,"subject_hash":"<hex>"}
+human task=impl attempt=2 approval/requested origin= {"kind":"task","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve high-impact mutating task \"impl\" staged diff (sha256 <hex>, plan revision 1)."}
+human task=impl attempt=2 approval/approved origin= {"channel":"tty","feedback":"","kind":"task","policy":"standard","revision":1,"subject_hash":"<hex>"}
 engine task=impl attempt=2 recovery_completed/completed origin= {"recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_completed/COMPLETED origin=MOCK {"commit":"<hex>","diff_hash":"<hex>","findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=docs attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"documentation"}
@@ -34,13 +34,14 @@ engine task=review attempt=1 task_started/started origin=MOCK {"model":"mock","p
 engine task=review attempt=1 task_completed/APPROVED origin=MOCK {"findings":1,"model":"mock-model","provider":"mock","result_status":"APPROVED","review_independent":false}
 engine task=release attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"release"}
 engine task=release attempt=1 verification/passed origin=MOCK {"exit_code":0,"stage":"verify_all"}
-human task=release attempt=1 approval/requested origin= {"kind":"release","revision":1,"subject_hash":"<hex>","summary":"Approve release readiness for task \"release\" at plan revision 1 (cumulative diff sha256 <hex>)."}
-human task=release attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"release","revision":1,"subject_hash":"<hex>"}
+human task=release attempt=1 approval/requested origin= {"kind":"release","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve release readiness for task \"release\" at plan revision 1 (cumulative diff sha256 <hex>)."}
+human task=release attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"release","policy":"standard","revision":1,"subject_hash":"<hex>"}
 engine task=release attempt=1 task_completed/READY origin=MOCK {"model":"mock-model","provider":"mock"}
 engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision":1,"release_subject_hash":"<hex>"}
 --- state
 {
  "Status": "completed",
+ "ApprovalPolicy": "standard",
  "PlanRevision": 1,
  "FallbackEnabled": false,
  "WarmWait": false,
@@ -198,6 +199,7 @@ engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision"
    "revision": 1,
    "decision": "approved",
    "actor": "human",
+   "policy": "standard",
    "at": "0001-01-01T00:00:00Z"
   },
   {
@@ -207,6 +209,7 @@ engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision"
    "revision": 1,
    "decision": "approved",
    "actor": "human",
+   "policy": "standard",
    "at": "0001-01-01T00:00:00Z"
   },
   {
@@ -217,6 +220,7 @@ engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision"
    "decision": "rejected",
    "feedback": "not this diff",
    "actor": "human",
+   "policy": "standard",
    "at": "0001-01-01T00:00:00Z"
   },
   {
@@ -226,6 +230,7 @@ engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision"
    "revision": 1,
    "decision": "approved",
    "actor": "human",
+   "policy": "standard",
    "at": "0001-01-01T00:00:00Z"
   },
   {
@@ -235,6 +240,7 @@ engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision"
    "revision": 1,
    "decision": "approved",
    "actor": "human",
+   "policy": "standard",
    "at": "0001-01-01T00:00:00Z"
   }
  ],

@@ -142,6 +142,9 @@ func TestApproveAndRejectCommands(t *testing.T) {
 	if len(loaded.Approvals) != 1 || loaded.Approvals[0].Decision != state.DecisionApproved || loaded.Approvals[0].Actor != state.ActorHuman {
 		t.Fatalf("unexpected approvals: %+v", loaded.Approvals)
 	}
+	if loaded.ApprovalPolicy != "standard" || loaded.Approvals[0].Policy != "standard" {
+		t.Fatalf("legacy state did not persist the standard approval policy: state=%q approval=%q", loaded.ApprovalPolicy, loaded.Approvals[0].Policy)
+	}
 	if loaded.Pending == nil || !loaded.Pending.DecisionRecorded {
 		t.Fatalf("pending decision not recorded: %+v", loaded.Pending)
 	}
@@ -314,6 +317,24 @@ func TestRunRejectsInvalidNameBeforeLoadingConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "var", "workflows")); !os.IsNotExist(err) {
 		t.Fatalf("invalid run name created workflow state: %v", err)
+	}
+}
+
+func TestRunRejectsInvalidApprovalPolicyBeforeLoadingConfig(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	_, errOut, code := captureOutput(t, func() int {
+		return run([]string{"run", "--request", "x", "--approval-policy", "relaxed", "--provider", "mock", "--mock-script", "unused"})
+	})
+	if code != 2 {
+		t.Fatalf("run with invalid approval policy exit code = %d stderr=%s, want 2", code, errOut)
+	}
+	if !strings.Contains(errOut, "approval policy") {
+		t.Fatalf("run with invalid approval policy stderr = %q, want approval policy error", errOut)
+	}
+	if _, err := os.Stat(filepath.Join(root, "var", "workflows")); !os.IsNotExist(err) {
+		t.Fatalf("invalid approval policy created workflow state: %v", err)
 	}
 }
 

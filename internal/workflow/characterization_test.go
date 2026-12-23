@@ -98,6 +98,7 @@ type goldenTask struct {
 
 type goldenState struct {
 	Status                     state.Status
+	ApprovalPolicy             string
 	PlanRevision               int
 	FallbackEnabled, WarmWait  bool
 	Brownfield                 bool
@@ -119,12 +120,12 @@ func (s *scn) golden(name string) {
 		s.t.Fatal(err)
 	}
 	g := goldenState{
-		Status: st.Status, PlanRevision: st.PlanRevision, FallbackEnabled: st.FallbackEnabled, WarmWait: st.WarmPending,
+		Status: st.Status, ApprovalPolicy: st.ApprovalPolicy, PlanRevision: st.PlanRevision, FallbackEnabled: st.FallbackEnabled, WarmWait: st.WarmPending,
 		Brownfield: st.Brownfield, CandidatePlan: len(st.CandidatePlan), PlanUpstream: st.PlanUpstream,
 		Pending: st.Pending, Faults: st.Faults, IgnoreBefore: st.IgnoreBefore != nil, SourceFPSeen: st.SourceFingerprint != "",
 	}
 	for _, a := range st.Approvals {
-		g.Approvals = append(g.Approvals, state.Approval{Kind: a.Kind, Task: a.Task, SubjectHash: a.SubjectHash, Revision: a.Revision, Decision: a.Decision, Feedback: a.Feedback, Actor: a.Actor})
+		g.Approvals = append(g.Approvals, state.Approval{Kind: a.Kind, Task: a.Task, SubjectHash: a.SubjectHash, Revision: a.Revision, Decision: a.Decision, Feedback: a.Feedback, Actor: a.Actor, Policy: a.Policy})
 	}
 	for _, c := range st.Clarifications {
 		g.Clarifications = append(g.Clarifications, state.Clarification{Task: c.Task, Revision: c.Revision, Round: c.Round, Questions: c.Questions, Answers: c.Answers, Actor: c.Actor})
