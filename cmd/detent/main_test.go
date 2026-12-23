@@ -47,6 +47,36 @@ func seedPendingDesign(t *testing.T, root, id string) (*state.Store, *state.Stat
 	return store, st
 }
 
+func seedPendingClarification(t *testing.T, root, id string) (*state.Store, *state.State) {
+	t.Helper()
+	varRoot := filepath.Join(root, "var")
+	store := state.NewStore(varRoot, id)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	st := state.NewState(id, "request", "mock", state.OriginMock, now)
+	st.Status = state.StatusAwaitingHuman
+	st.Baseline = "baseline"
+	st.PlanRevision = 1
+	st.Tasks = append(st.Tasks, state.TaskState{
+		Spec:     state.TaskSpec{Key: "requirements", Title: "Requirements", Skill: "requirements", Objective: "Capture requirements", MaxAttempts: 2},
+		Status:   state.TaskPending,
+		Revision: 1,
+	})
+	st.Pending = &state.Pending{
+		Kind:               "clarification",
+		Task:               "requirements",
+		Revision:           1,
+		Round:              1,
+		Summary:            "clarification required for task \"requirements\"",
+		Questions:          []string{"Which backend?", "Which TTL?"},
+		QuestionIDs:        []string{"q1", "q2"},
+		ClarificationToken: "answer-token-123",
+	}
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	return store, st
+}
+
 func TestEngineForHonorsTrustedConfigDir(t *testing.T) {
 	for _, key := range []string{
 		"DETENT_PRIMARY_PROVIDER", "DETENT_PRIMARY_MODEL",
@@ -170,6 +200,79 @@ func TestApproveAndRejectCommands(t *testing.T) {
 	}
 	if len(rejected.Approvals) != 1 || rejected.Approvals[0].Decision != state.DecisionRejected || rejected.Approvals[0].Feedback != "needs detail" {
 		t.Fatalf("unexpected rejection approvals: %+v", rejected.Approvals)
+	}
+}
+
+func TestAnswerCommand(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	store, _ := seedPendingClarification(t, root, "wf-answer")
+	base := []string{"answer", "wf-answer", "--revision", "1", "--task", "requirements", "--round", "1", "--token", "answer-token-123", "--answer", "q2=30 days", "--answer", "q1=JSON file"}
+
+	out, errOut, code := captureOutput(t, func() int { return run(base) })
+	if code != 0 {
+		t.Fatalf("answer exit code = %d stdout=%s stderr=%s", code, out, errOut)
+	}
+	if strings.Contains(out, "answer-token-123") || strings.Contains(errOut, "answer-token-123") {
+		t.Fatalf("answer output echoed the token: stdout=%s stderr=%s", out, errOut)
+	}
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Clarifications) != 1 {
+		t.Fatalf("clarifications = %d, want 1", len(loaded.Clarifications))
+	}
+	c := loaded.Clarifications[0]
+	if c.Actor != state.ActorHuman || len(c.Answers) != 2 || c.Answers[0] != "JSON file" || c.Answers[1] != "30 days" {
+		t.Fatalf("clarification answers not mapped: %+v", c)
+	}
+	if len(c.QuestionIDs) != 2 || c.QuestionIDs[0] != "q1" || c.QuestionIDs[1] != "q2" {
+		t.Fatalf("clarification question identities missing: %+v", c)
+	}
+	if loaded.Pending == nil || !loaded.Pending.AnswersRecorded {
+		t.Fatalf("pending answers not recorded: %+v", loaded.Pending)
+	}
+	events, err := state.ReadEvents(store.EventsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Type != state.EventClarification || events[0].Outcome != "answered" || events[0].Actor != state.ActorHuman {
+		t.Fatalf("unexpected clarification events: %+v", events)
+	}
+
+	if _, _, code := captureOutput(t, func() int { return run(base) }); code == 0 {
+		t.Fatalf("duplicate answer command unexpectedly succeeded")
+	}
+
+	for _, args := range [][]string{
+		{"answer"},
+		{"answer", "wf-answer", "--revision", "1", "--task", "requirements", "--round", "1", "--token", "answer-token-123"},
+		{"answer", "wf-answer", "--revision", "1", "--task", "requirements", "--round", "1", "--token", "answer-token-123", "--answer", "q1"},
+		{"answer", "wf-answer", "--revision", "0", "--task", "requirements", "--round", "1", "--token", "answer-token-123", "--answer", "q1=x"},
+	} {
+		if _, _, code := captureOutput(t, func() int { return run(args) }); code != 2 {
+			t.Fatalf("answer args %v exit code = %d, want 2", args, code)
+		}
+	}
+
+	seedPendingClarification(t, root, "wf-answer-wrong-token")
+	wrongToken := []string{"answer", "wf-answer-wrong-token", "--revision", "1", "--task", "requirements", "--round", "1", "--token", "wrong-token", "--answer", "q1=x", "--answer", "q2=y"}
+	_, errOut, code = captureOutput(t, func() int { return run(wrongToken) })
+	if code == 0 || !strings.Contains(errOut, "authorization") {
+		t.Fatalf("wrong token answer exit code = %d stderr=%s, want authorization error", code, errOut)
+	}
+
+	byNameStore, byNameState := seedPendingClarification(t, root, "wf-answer-by-name")
+	byNameState.Name = "Clarify me"
+	if err := byNameStore.Save(byNameState); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := captureOutput(t, func() int {
+		return run([]string{"answer", "Clarify me", "--revision", "1", "--task", "requirements", "--round", "1", "--token", "answer-token-123", "--answer", "q1=A", "--answer", "q2=B"})
+	}); code != 0 {
+		t.Fatalf("answer by name exit code = %d stderr=%s", code, errOut)
 	}
 }
 

@@ -34,13 +34,19 @@ func (s *session) handleOpenQuestions(ctx context.Context, task *state.TaskState
 	}
 	task.ClarificationRounds++
 	task.Status = state.TaskPending
+	token, err := newOperatorToken()
+	if err != nil {
+		return err
+	}
 	p := &state.Pending{
-		Kind:      "clarification",
-		Task:      task.Spec.Key,
-		Questions: append([]string{}, result.OpenQuestions...),
-		Round:     task.ClarificationRounds,
-		Revision:  s.st.PlanRevision,
-		Summary:   fmt.Sprintf("clarification required for task %q", task.Spec.Key),
+		Kind:               "clarification",
+		Task:               task.Spec.Key,
+		Questions:          append([]string{}, result.OpenQuestions...),
+		QuestionIDs:        clarificationQuestionIDs(len(result.OpenQuestions)),
+		Round:              task.ClarificationRounds,
+		Revision:           s.st.PlanRevision,
+		Summary:            fmt.Sprintf("clarification required for task %q", task.Spec.Key),
+		ClarificationToken: token,
 	}
 	s.st.Pending = p
 	s.st.Status = state.StatusAwaitingHuman
@@ -69,16 +75,19 @@ func (s *session) awaiting(p *state.Pending) error {
 		kind = "approval (" + approvalKind + ")"
 	}
 	return &AwaitingHumanError{
-		WorkflowID:    s.st.ID,
-		Kind:          kind,
-		ApprovalKind:  approvalKind,
-		Task:          p.Task,
-		Summary:       p.Summary,
-		Questions:     append([]string{}, p.Questions...),
-		Revision:      p.Revision,
-		SubjectHash:   p.SubjectHash,
-		ApprovalToken: p.ApprovalToken,
-		ResumeCmd:     "detent resume " + s.st.ID,
+		WorkflowID:         s.st.ID,
+		Kind:               kind,
+		ApprovalKind:       approvalKind,
+		Task:               p.Task,
+		Summary:            p.Summary,
+		Questions:          append([]string{}, p.Questions...),
+		QuestionIDs:        append([]string{}, p.QuestionIDs...),
+		Round:              p.Round,
+		Revision:           p.Revision,
+		SubjectHash:        p.SubjectHash,
+		ApprovalToken:      p.ApprovalToken,
+		ClarificationToken: p.ClarificationToken,
+		ResumeCmd:          "detent resume " + s.st.ID,
 	}
 }
 
@@ -204,7 +213,7 @@ func (s *session) approvalGate(ctx context.Context, task *state.TaskState, info 
 		p := &state.Pending{Kind: "approval", ApprovalKind: kind, Task: task.Spec.Key, SubjectHash: subject, Revision: s.st.PlanRevision, Summary: summary}
 		return s.finalizeApproved(ctx, task, info, p)
 	}
-	token, err := newApprovalToken()
+	token, err := newOperatorToken()
 	if err != nil {
 		return err
 	}
@@ -441,31 +450,64 @@ func (s *session) applyCandidatePlan() {
 }
 
 func (s *session) completePendingClarification(ctx context.Context, p *state.Pending) error {
-	if !s.e.prompter().Interactive() {
-		return s.awaiting(p)
+	questionIDs, ok := pendingQuestionIDs(p)
+	if p.Revision != s.st.PlanRevision || s.st.Task(p.Task) == nil || !ok {
+		return s.resolveStalePendingClarification(p)
 	}
-	answers, err := s.e.prompter().Clarify(ctx, p.Task, p.Questions)
-	if err != nil {
-		if errors.Is(err, ErrNoTTY) {
+	var answers []string
+	if p.AnswersRecorded {
+		recorded := s.st.FindClarification(p.Task, p.Revision, p.Round)
+		if recorded == nil {
+			return fmt.Errorf("workflow: recorded clarification answers for workflow %s are missing", s.st.ID)
+		}
+		if len(recorded.Questions) != len(p.Questions) || len(recorded.Answers) != len(p.Questions) {
+			return fmt.Errorf("workflow: recorded clarification answers do not match pending questions")
+		}
+		if len(recorded.QuestionIDs) != 0 {
+			if len(recorded.QuestionIDs) != len(questionIDs) {
+				return fmt.Errorf("workflow: recorded clarification question identities do not match pending questions")
+			}
+			for i := range questionIDs {
+				if recorded.QuestionIDs[i] != questionIDs[i] {
+					return fmt.Errorf("workflow: recorded clarification question identities do not match pending questions")
+				}
+			}
+		}
+		for i := range p.Questions {
+			if recorded.Questions[i] != p.Questions[i] {
+				return fmt.Errorf("workflow: recorded clarification questions do not match pending questions")
+			}
+		}
+		answers = append([]string{}, recorded.Answers...)
+	} else {
+		if !s.e.prompter().Interactive() {
 			return s.awaiting(p)
 		}
-		return err
+		prompted, err := s.e.prompter().Clarify(ctx, p.Task, p.Questions)
+		if err != nil {
+			if errors.Is(err, ErrNoTTY) {
+				return s.awaiting(p)
+			}
+			return err
+		}
+		if len(prompted) != len(p.Questions) {
+			return fmt.Errorf("workflow: expected %d clarification answers, got %d", len(p.Questions), len(prompted))
+		}
+		answers = prompted
+		s.st.Clarifications = append(s.st.Clarifications, state.Clarification{
+			Task:        p.Task,
+			Revision:    p.Revision,
+			Round:       p.Round,
+			QuestionIDs: append([]string{}, questionIDs...),
+			Questions:   append([]string{}, p.Questions...),
+			Answers:     append([]string{}, answers...),
+			Actor:       state.ActorHuman,
+			At:          s.now(),
+		})
+		s.emit(state.ActorHuman, p.Task, 0, state.EventClarification, "answered", "", map[string]any{
+			"round": p.Round, "questions": p.Questions, "answers": answers,
+		})
 	}
-	if len(answers) != len(p.Questions) {
-		return fmt.Errorf("workflow: expected %d clarification answers, got %d", len(p.Questions), len(answers))
-	}
-	s.st.Clarifications = append(s.st.Clarifications, state.Clarification{
-		Task:      p.Task,
-		Revision:  s.st.PlanRevision,
-		Round:     p.Round,
-		Questions: append([]string{}, p.Questions...),
-		Answers:   append([]string{}, answers...),
-		Actor:     state.ActorHuman,
-		At:        s.now(),
-	})
-	s.emit(state.ActorHuman, p.Task, 0, state.EventClarification, "answered", "", map[string]any{
-		"round": p.Round, "questions": p.Questions, "answers": answers,
-	})
 	s.st.Pending = nil
 	s.st.Status = state.StatusRunning
 	task := s.st.Task(p.Task)
@@ -483,6 +525,16 @@ func (s *session) completePendingClarification(ctx context.Context, p *state.Pen
 				req.LastError = ""
 			}
 		}
+	}
+	return s.save()
+}
+
+func (s *session) resolveStalePendingClarification(p *state.Pending) error {
+	s.st.Pending = nil
+	s.st.Status = state.StatusRunning
+	if task := s.st.Task(p.Task); task != nil {
+		task.Status = state.TaskPending
+		task.Feedback = append(task.Feedback, "pending clarification became stale; task must rerun")
 	}
 	return s.save()
 }
@@ -511,6 +563,17 @@ func (s *session) recoverOnResume() error {
 			}
 			if t := s.st.Task(s.st.Pending.Task); t != nil {
 				t.Status = state.TaskPending
+			}
+			p := s.st.Pending
+			if questionIDs, ok := pendingQuestionIDs(p); ok && len(p.QuestionIDs) == 0 {
+				p.QuestionIDs = questionIDs
+			}
+			if p.ClarificationToken == "" {
+				token, err := newOperatorToken()
+				if err != nil {
+					return err
+				}
+				p.ClarificationToken = token
 			}
 			return s.save()
 		}

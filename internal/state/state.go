@@ -104,13 +104,14 @@ type Approval struct {
 }
 
 type Clarification struct {
-	Task      string    `json:"task"`
-	Revision  int       `json:"revision"`
-	Round     int       `json:"round"`
-	Questions []string  `json:"questions"`
-	Answers   []string  `json:"answers"`
-	Actor     string    `json:"actor"`
-	At        time.Time `json:"at"`
+	Task        string    `json:"task"`
+	Revision    int       `json:"revision"`
+	Round       int       `json:"round"`
+	QuestionIDs []string  `json:"question_ids,omitempty"`
+	Questions   []string  `json:"questions"`
+	Answers     []string  `json:"answers"`
+	Actor       string    `json:"actor"`
+	At          time.Time `json:"at"`
 }
 
 // IssueLink binds a workflow to one explicit GitHub issue. Publish records
@@ -161,16 +162,19 @@ type FaultSpec struct {
 }
 
 type Pending struct {
-	Kind             string   `json:"kind"` // approval | clarification
-	ApprovalKind     string   `json:"approval_kind,omitempty"`
-	Task             string   `json:"task,omitempty"`
-	SubjectHash      string   `json:"subject_hash,omitempty"`
-	Revision         int      `json:"revision,omitempty"`
-	Summary          string   `json:"summary,omitempty"`
-	Questions        []string `json:"questions,omitempty"`
-	Round            int      `json:"round,omitempty"`
-	ApprovalToken    string   `json:"approval_token,omitempty"`
-	DecisionRecorded bool     `json:"decision_recorded,omitempty"`
+	Kind               string   `json:"kind"` // approval | clarification
+	ApprovalKind       string   `json:"approval_kind,omitempty"`
+	Task               string   `json:"task,omitempty"`
+	SubjectHash        string   `json:"subject_hash,omitempty"`
+	Revision           int      `json:"revision,omitempty"`
+	Summary            string   `json:"summary,omitempty"`
+	Questions          []string `json:"questions,omitempty"`
+	QuestionIDs        []string `json:"question_ids,omitempty"`
+	Round              int      `json:"round,omitempty"`
+	ApprovalToken      string   `json:"approval_token,omitempty"`
+	DecisionRecorded   bool     `json:"decision_recorded,omitempty"`
+	ClarificationToken string   `json:"clarification_token,omitempty"`
+	AnswersRecorded    bool     `json:"answers_recorded,omitempty"`
 }
 
 type State struct {
@@ -383,6 +387,19 @@ func (s *State) LatestApproval(kind, task string) *Approval {
 		}
 	}
 	return found
+}
+
+// FindClarification returns the recorded clarification for a task revision
+// round, if any.
+func (s *State) FindClarification(task string, revision, round int) *Clarification {
+	for i := range s.Clarifications {
+		c := s.Clarifications[i]
+		if c.Task == task && c.Revision == revision && c.Round == round {
+			cp := c
+			return &cp
+		}
+	}
+	return nil
 }
 
 type Store struct {

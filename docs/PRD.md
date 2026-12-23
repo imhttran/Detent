@@ -58,8 +58,8 @@ The target repository is the current working directory; runtime state lives in i
 - Decisions bind to workflow ID, plan revision, checkpoint kind, subject hash, and task where present, and record the workflow approval policy; stale, duplicate, mismatched, or unauthorized approvals are rejected under every policy.
 - A `task` approval may be reused across plan revisions only for the same task and identical subject hash after a prior approval, recorded as a new engine-actor approval at the current revision; an empty-diff high-impact mutating task skips its task checkpoint. Design, plan, and release approvals are never reused or skipped (D19). Reuse and empty-diff skips apply to `standard` and `bounded_autonomous`; `strict` requires fresh human decisions.
 - Policy profiles never bypass write-scope, authorized-scope, protected-path, secret, read-only integrity, stale-approval, or `apply` authorization gates; high-impact task and release approvals remain mandatory human boundaries in every profile (D22).
-- Interactive decisions use a TTY prompt. Noninteractive `approve`/`reject` require the pending checkpoint's per-checkpoint operator token, stored only in engine state and never exposed to provider environments or prompts.
-- Any result with `open_questions` creates a clarification checkpoint, blocks dependent work, rolls back mutating edits, does not consume an attempt, and permits at most two rounds per task per revision. Clarification answers currently require a TTY.
+- Interactive decisions use a TTY prompt. Noninteractive `approve`/`reject` and clarification `answer` require the pending checkpoint's per-checkpoint operator token, stored only in engine state and never exposed to provider environments or prompts.
+- Any result with `open_questions` creates a clarification checkpoint, blocks dependent work, rolls back mutating edits, does not consume an attempt, and permits at most two rounds per task per revision. Answers are submitted through the TTY prompt or noninteractively with `answer`, bound to workflow, revision, task, round, and per-question identity; answers map to the pending question order, record the human actor, and stale, duplicate, mismatched, or unauthorized submissions are rejected without changing state.
 
 ### FR-5 Policy and security
 
@@ -131,7 +131,7 @@ Package responsibilities:
 
 - `cmd/detent`: CLI commands, config/skills discovery, operator flows, signals.
 - `internal/config`: strict target config loading and validation.
-- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier. The engine is split by responsibility: `lifecycle.go` (run/resume and scheduling), `attempt.go` (attempt execution and fault injection), `result.go` (result gating, verification, failure handling, replanning), `checkpoint.go` (approvals, clarifications, recovery, stop).
+- `internal/workflow`: lifecycle, graph validation, scheduling, gates, approvals, recovery, prompts, verifier. The engine is split by responsibility: `lifecycle.go` (run/resume and scheduling), `attempt.go` (attempt execution and fault injection), `result.go` (result gating, verification, failure handling, replanning), `checkpoint.go` (approvals, clarifications, recovery, stop), `clarification.go` (noninteractive clarification answer submission).
 - `internal/github`: least-privilege GitHub Issues REST client, trusted token resolution, explicit issue-reference parsing, and deterministic offline mock.
 - `internal/provider`: Claude Code/Ollama/mock adapters, preflight, classification, redaction.
 - `internal/workspace`: workspace copy, baseline snapshots, Git checkpoints/conflict-aware apply, policy, secret scan, sandbox/exec runner, probes.
