@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/imhttran/Detent/internal/config"
+	"github.com/imhttran/Detent/internal/github"
 	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
@@ -33,6 +34,7 @@ type RunOptions struct {
 	Provider       string
 	MockScript     string
 	Faults         []state.FaultSpec
+	Issue          IssueInput
 }
 
 type ProviderFactory func(cfg provider.Config, st *state.State) (provider.TaskProvider, error)
@@ -46,6 +48,7 @@ type Engine struct {
 	Target              config.Target
 	Config              provider.Config
 	Runner              workspace.Runner
+	Issues              github.Tracker
 	Clock               func() time.Time
 	Prompter            Prompter
 	ProviderFor         ProviderFactory
@@ -202,8 +205,17 @@ func (e *Engine) attemptIdentity(st *state.State, profile string) (string, strin
 }
 
 func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error) {
-	if strings.TrimSpace(opts.Request) == "" {
+	hasIssue := !opts.Issue.Ref.IsZero()
+	if hasIssue && strings.TrimSpace(opts.Request) != "" {
+		return nil, fmt.Errorf("workflow: request and issue are mutually exclusive")
+	}
+	if !hasIssue && strings.TrimSpace(opts.Request) == "" {
 		return nil, fmt.Errorf("workflow: request must not be empty")
+	}
+	if hasIssue {
+		if err := opts.Issue.Ref.Validate(); err != nil {
+			return nil, fmt.Errorf("workflow: invalid issue reference: %w", err)
+		}
 	}
 	if opts.Provider == "" {
 		opts.Provider = provider.ProviderClaude
@@ -240,6 +252,39 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("workflow: %w", err)
 	}
+	request := opts.Request
+	var issueLink *state.IssueLink
+	if hasIssue {
+		if e.Issues == nil {
+			return nil, fmt.Errorf("workflow: GitHub issue %s requires an issue client", opts.Issue.Ref)
+		}
+		issue, ierr := e.Issues.GetIssue(ctx, opts.Issue.Ref)
+		if ierr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("workflow: fetch GitHub issue %s: %s", opts.Issue.Ref, provider.RedactSecrets(ierr.Error()))
+		}
+		if !issue.Ref.IsZero() && !issue.Ref.Equal(opts.Issue.Ref) {
+			return nil, fmt.Errorf("workflow: GitHub issue lookup returned %s for %s", issue.Ref, opts.Issue.Ref)
+		}
+		request = BuildIssueRequest(opts.Issue.Ref, issue)
+		mockFile := opts.Issue.MockFile
+		if strings.TrimSpace(mockFile) != "" {
+			abs, aerr := filepath.Abs(mockFile)
+			if aerr != nil {
+				return nil, fmt.Errorf("workflow: resolve GitHub mock file: %w", aerr)
+			}
+			mockFile = abs
+		}
+		issueLink = &state.IssueLink{
+			Repository: opts.Issue.Ref.Repository(),
+			Number:     opts.Issue.Ref.Number,
+			URL:        opts.Issue.Ref.URL(),
+			Publish:    opts.Issue.Publish,
+			MockFile:   mockFile,
+		}
+	}
 	var fallbackEnabled bool
 	if opts.Provider == provider.ProviderClaude {
 		fb, err := provider.RequirePreflight(ctx, e.runner(), cfg)
@@ -268,8 +313,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	if opts.Provider == provider.ProviderMock {
 		origin = state.OriginMock
 	}
-	st := state.NewState(id, opts.Request, opts.Provider, origin, now)
+	st := state.NewState(id, request, opts.Provider, origin, now)
 	st.Name = name
+	st.Issue = issueLink
 	st.ApprovalPolicy = approvalPolicy.String()
 	st.PrimaryProvider = cfg.PrimaryProvider
 	st.PrimaryModel = cfg.PrimaryModel
@@ -283,7 +329,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	st.MockScript = mockScript
 	st.FallbackEnabled = fallbackEnabled
 	st.Faults = append([]state.FaultSpec{}, opts.Faults...)
-	st.Brownfield = detectBrownfield(e.RepoRoot, opts.Request, e.Target.BrownfieldPaths)
+	st.Brownfield = detectBrownfield(e.RepoRoot, request, e.Target.BrownfieldPaths)
 	for _, spec := range SeedTaskSpecs(st.Brownfield) {
 		st.Tasks = append(st.Tasks, state.TaskState{Spec: spec, Status: state.TaskPending, Revision: st.PlanRevision})
 	}
@@ -365,7 +411,18 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	if st.Name != "" {
 		startDetail["name"] = st.Name
 	}
+	if st.Issue != nil {
+		startDetail["issue"] = opts.Issue.Ref.String()
+		startDetail["issue_publish"] = st.Issue.Publish
+	}
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "started", st.Origin, startDetail)
+	if st.Issue != nil {
+		s.emit(state.ActorEngine, "", 0, state.EventIssueLinked, "linked", "", map[string]any{
+			"repository": st.Issue.Repository, "issue_number": st.Issue.Number,
+			"issue_url": st.Issue.URL, "publish": st.Issue.Publish,
+		})
+	}
+	s.publishIssueUpdate("progress", "started", "progress:started", "Workflow started.")
 	verifier, err := e.verifierFor(ws)
 	if err != nil {
 		return s.st, s.failInfrastructurePreflight("create verifier: " + err.Error())
@@ -520,6 +577,11 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		return st, err
 	}
 	st.ApprovalPolicy = approvalPolicy.String()
+	if st.Issue != nil {
+		if _, ierr := github.NewRef(st.Issue.Repository, st.Issue.Number); ierr != nil {
+			return st, fmt.Errorf("workflow %s has an invalid linked GitHub issue: %w", id, ierr)
+		}
+	}
 	if st.Status == state.StatusCompleted {
 		return st, fmt.Errorf("workflow %s is already completed", id)
 	}
@@ -589,6 +651,9 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	}
 	if st.Name != "" {
 		resumeDetail["name"] = st.Name
+	}
+	if st.Issue != nil {
+		resumeDetail["issue"] = st.Issue.RefString()
 	}
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowStarted, "resumed", st.Origin, resumeDetail)
 	verifier, err := e.verifierFor(ws)
@@ -752,6 +817,7 @@ func (s *session) failWorkflow(reason string) error {
 	s.st.Pending = nil
 	_ = s.save()
 	s.emit(state.ActorEngine, "", 0, state.EventWorkflowFailed, "failed", s.st.Origin, map[string]any{"reason": reason})
+	s.publishIssueUpdate("result", "failed", fmt.Sprintf("result:failed:r%d:%s", s.st.PlanRevision, shortIssueHash(reason)), "Workflow failed. Inspect the local workflow status for details.")
 	return &WorkflowFailedError{WorkflowID: s.st.ID, Reason: reason}
 }
 
@@ -765,6 +831,7 @@ func (s *session) completeWorkflow(subjectHash string) error {
 		"plan_revision":        s.st.PlanRevision,
 		"release_subject_hash": subjectHash,
 	})
+	s.publishIssueUpdate("result", "completed", fmt.Sprintf("result:completed:r%d", s.st.PlanRevision), "Workflow completed and is awaiting local review and apply. No changes were applied or pushed automatically.")
 	return nil
 }
 

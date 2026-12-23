@@ -12,6 +12,7 @@ var timelineDetailKeys = []string{
 	"reason", "stage", "kind", "method", "recovery_id", "timing", "channel", "injected_fault",
 	"exit_code", "timed_out", "infrastructure_failure", "duration_ms", "attempt_next",
 	"revision", "from_revision", "to_revision", "review_independent", "cooldown_until", "cooldown_wait_ms",
+	"issue", "issue_publish", "repository", "issue_number", "issue_url", "publish", "update_key", "comment_url",
 }
 
 // timelineTextLimit bounds values such as "reason", which can hold provider output.

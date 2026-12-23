@@ -310,6 +310,25 @@ func resolveSetting(canonical, override string, dotenv map[string]string, def st
 	return resolvedSetting{value: def, source: sourceDefault}
 }
 
+// LoadTrustedDotEnv loads the optional .env from the operator's trusted Detent
+// configuration directory. It applies the same trust checks used by provider
+// configuration so the target repository or state tree can never supply
+// credentials or other settings.
+func LoadTrustedDotEnv(root, varRoot string) (map[string]string, error) {
+	configDir, dirSource, err := resolveConfigDirStrict()
+	if err != nil {
+		return nil, err
+	}
+	if configDir == "" {
+		return map[string]string{}, nil
+	}
+	allowTargetRoot := dirSource == configDirEnvHome || dirSource == configDirExecutable
+	if err := validateTrustedConfigDir(configDir, root, varRoot, allowTargetRoot); err != nil {
+		return nil, err
+	}
+	return LoadDotEnv(filepath.Join(configDir, ".env"))
+}
+
 // LoadConfig loads configuration with the documented precedence and validates
 // provider names and models before dispatch. The .env file is read only from
 // the trusted Detent configuration directory.
