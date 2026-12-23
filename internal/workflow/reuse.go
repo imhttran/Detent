@@ -12,9 +12,14 @@ import (
 	"github.com/imhttran/Detent/internal/workspace"
 )
 
-// Selective replanning (D22) reuses completed mutating tasks, whose checkpoint
+// Selective replanning (D26) reuses completed mutating tasks, whose checkpoint
 // commits stay in the workspace. Read-only tasks always rerun because they
 // observe the workspace. Every rule fails closed: a doubt means rerun.
+
+// approved reports whether an attempt returned a clean review approval.
+func approved(r attemptResult) bool {
+	return r.perr == nil && r.resp != nil && r.resp.Result.Status == "APPROVED" && len(r.resp.Result.OpenQuestions) == 0
+}
 
 // inputHash fingerprints what a task was given besides its plan dependencies:
 // its spec, the upstream artifacts and clarifications in its prompt, and the

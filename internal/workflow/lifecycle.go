@@ -766,19 +766,22 @@ type attemptResult struct {
 }
 
 type session struct {
-	e           *Engine
-	store       *state.Store
-	ws          *workspace.Workspace
-	st          *state.State
-	ev          *state.EventLog
-	prov        provider.TaskProvider
-	verifier    Verifier
-	baseline    *workspace.SourceBaseline
-	now         func() time.Time
-	auditErr    error
-	recovery    int
-	preflighted bool
-	policy      ApprovalPolicy
+	// unsettledReviews counts reviews in the running batch that did not
+	// approve. A replan discards the rest of the batch, unread.
+	unsettledReviews int
+	e                *Engine
+	store            *state.Store
+	ws               *workspace.Workspace
+	st               *state.State
+	ev               *state.EventLog
+	prov             provider.TaskProvider
+	verifier         Verifier
+	baseline         *workspace.SourceBaseline
+	now              func() time.Time
+	auditErr         error
+	recovery         int
+	preflighted      bool
+	policy           ApprovalPolicy
 }
 
 func (s *session) approvalPolicy() ApprovalPolicy {
@@ -914,6 +917,12 @@ func (s *session) run(ctx context.Context) (*state.State, error) {
 			return s.stop(ctx)
 		}
 		var awaiting error
+		s.unsettledReviews = 0
+		for i := range results {
+			if batch[i].Spec.Skill == "review" && !approved(results[i]) {
+				s.unsettledReviews++
+			}
+		}
 		for i := range results {
 			if s.st.PlanRevision != infos[i].revision {
 				break

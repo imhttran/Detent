@@ -210,6 +210,9 @@ func BuildPrompt(o PromptOptions) (string, error) {
 	write("## Output contract\n\n")
 	write("Return exactly one JSON object (no markdown fences, no trailing text) with these fields and no unknown fields:\n")
 	write("`status` (string), `summary` (non-empty string), `artifacts` (array of `{name, content}`), `findings` (string array), `open_questions` (string array), `tasks` (array; must be empty unless this is the planning task).\n")
+	if o.Task.Spec.Skill == "review" {
+		write("With `CHANGES_REQUIRED` you may also include `affected_tasks` (string array).\n")
+	}
 	write("Artifact names must be short filenames containing only letters, digits, dots, underscores, or hyphens (no slashes or path separators).\n")
 	write("Allowed status values for this skill: %s.\n", strings.Join(statusesForPrompt(o.Task.Spec.Skill), ", "))
 	if o.Task.Spec.Skill == "review" {

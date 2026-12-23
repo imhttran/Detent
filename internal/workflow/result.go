@@ -262,7 +262,12 @@ func (s *session) processReviewChanges(ctx context.Context, task *state.TaskStat
 		"provider": resp.Provider, "model": resp.Model, "duration_ms": resp.Duration, "artifacts": len(result.Artifacts), "review_independent": info.reviewIndependent,
 	})
 	feedback := result.Summary + "\n" + strings.Join(result.Findings, "\n")
-	return s.triggerReplan(ctx, info, "review_changes_required", feedback, s.reuseCandidates(result.AffectedTasks))
+	var reusable []state.TaskState
+	// Another review's verdict may fault tasks this one did not name.
+	if s.unsettledReviews <= 1 {
+		reusable = s.reuseCandidates(result.AffectedTasks)
+	}
+	return s.triggerReplan(ctx, info, "review_changes_required", feedback, reusable)
 }
 
 func (s *session) processReleaseReady(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
@@ -400,13 +405,6 @@ func (s *session) processReadOnlyResult(ctx context.Context, task *state.TaskSta
 func (s *session) finishTask(ctx context.Context, task *state.TaskState, info attemptInfo, outcome string, resp *provider.Response, extra map[string]any) error {
 	task.Status = state.TaskDone
 	s.completeRecovery(task)
-	if task.Spec.Mutating {
-		hash, err := s.inputHash(task.Spec)
-		if err != nil {
-			return err
-		}
-		task.InputHash = hash
-	}
 	upstreamChanged := false
 	if seedKeys[task.Spec.Key] && task.Spec.Key != "planning" && s.st.PlanDigest != "" {
 		expected := s.st.PlanUpstream[task.Spec.Key]
@@ -553,6 +551,12 @@ func (s *session) processMutatingResult(ctx context.Context, task *state.TaskSta
 	if err := s.storeTaskResult(task, resp, result, info.attempt); err != nil {
 		return err
 	}
+	// Fingerprint what was verified, not what is configured after an approval wait.
+	hash, err := s.inputHash(task.Spec)
+	if err != nil {
+		return err
+	}
+	task.InputHash = hash
 	if err := s.save(); err != nil {
 		return err
 	}
