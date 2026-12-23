@@ -241,6 +241,7 @@ detent reject <workflow-id|name> --kind <design|plan|task|release> \
 detent apply <workflow-id|name>
 detent status <workflow-id|name>
 detent metrics
+detent timeline <workflow-id|name>
 ```
 
 Exit codes: `0` for success, awaiting-human, or safe stop; `1` for an operational failure; `2` for usage or unknown-command/flag errors.
@@ -253,6 +254,7 @@ Exit codes: `0` for success, awaiting-human, or safe stop; `1` for an operationa
 - `approve`/`reject` record an explicit operator decision using the pending checkpoint's token and do not advance the workflow; `resume` consumes it. `reject` requires `--feedback`.
 - `apply` applies the release-approved baseline-to-HEAD diff to the target repository with `git apply`; it never commits or stages. It allows unrelated source changes when the patch still applies cleanly, rejects conflicting or protected-path changes (requiring a fresh workflow and review), and takes only non-blocking per-path locks for paths in its diff.
 - `list` prints persisted workflows as JSON in deterministic creation order with ID, optional name, status, plan revision, and timestamps. `status` and `metrics` are read-only JSON output; `metrics` includes the optional name in each workflow summary when recorded at workflow start.
+- `timeline <workflow-id|name> [--task <key>]` prints one workflow's events as JSON in durable sequence order: time, type, task, attempt, plan revision, outcome, origin, and selected details. Text details are redacted and capped at 200 characters; feedback, verification output and commands, and subject hashes are never shown. `missing_before` counts sequence numbers absent from the log, and logs that never recorded a plan revision omit it.
 
 Runtime state layout:
 
