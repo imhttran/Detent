@@ -73,6 +73,8 @@ func run(args []string) int {
 		return cmdStatus(rest)
 	case "metrics":
 		return cmdMetrics(rest)
+	case "timeline":
+		return cmdTimeline(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		usage(os.Stderr)
@@ -93,6 +95,8 @@ Commands:
   apply <workflow-id|name>  Apply the approved workspace diff to the repository (never commits)
   status <workflow-id|name> Print persisted workflow state as JSON
   metrics                   Print event-derived reliability metrics as JSON
+  timeline <workflow-id|name> [--task <key>]
+                            Print one workflow's redacted event timeline as JSON
 
 Provider role overrides supported by preflight and run:
   --primary-provider <claude|ollama>  --primary-model <model>
@@ -588,6 +592,51 @@ func cmdMetrics(args []string) int {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "metrics: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
+func cmdTimeline(args []string) int {
+	fs := flag.NewFlagSet("timeline", flag.ContinueOnError)
+	task := fs.String("task", "", "only this task's events")
+	ref := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		ref, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if ref == "" && fs.NArg() == 1 {
+		ref = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		ref = ""
+	}
+	if ref == "" {
+		fmt.Fprintln(os.Stderr, "usage: detent timeline <workflow-id|name> [--task <key>]")
+		return 2
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "timeline: %v\n", err)
+		return 1
+	}
+	varRoot := filepath.Join(root, "var")
+	id, err := state.ResolveWorkflowRef(varRoot, ref)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "timeline: %v\n", err)
+		return 1
+	}
+	events, err := state.ReadEvents(filepath.Join(varRoot, "workflows", id, "events.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "timeline: %v\n", err)
+		return 1
+	}
+	redact := func(s string) string { return provider.RedactSecrets(s) }
+	data, err := json.MarshalIndent(state.Timeline(events, *task, redact), "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "timeline: %v\n", err)
 		return 1
 	}
 	fmt.Println(string(data))

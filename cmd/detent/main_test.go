@@ -397,3 +397,26 @@ func appendStartEvent(t *testing.T, varRoot, id, name string) {
 		t.Fatal(err)
 	}
 }
+
+func TestTimelineCommand(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	seedPendingDesign(t, root, "wf-timeline")
+	appendStartEvent(t, filepath.Join(root, "var"), "wf-timeline", "")
+
+	out, errOut, code := captureOutput(t, func() int { return run([]string{"timeline", "wf-timeline"}) })
+	var entries []state.TimelineEntry
+	if err := json.Unmarshal([]byte(out), &entries); code != 0 || err != nil || len(entries) != 1 {
+		t.Fatalf("timeline code=%d err=%v stderr=%s out=%s", code, err, errOut, out)
+	}
+	out, _, code = captureOutput(t, func() int { return run([]string{"timeline", "--task", "none", "wf-timeline"}) })
+	if code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("filtered code=%d out=%s", code, out)
+	}
+	for _, args := range [][]string{{"timeline"}, {"timeline", "a", "b"}} {
+		if _, _, code := captureOutput(t, func() int { return run(args) }); code != 2 {
+			t.Fatalf("%v exit code = %d", args, code)
+		}
+	}
+}
