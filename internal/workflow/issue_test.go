@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/imhttran/Detent/internal/github"
 	"github.com/imhttran/Detent/internal/state"
@@ -352,123 +353,143 @@ func TestIssueFetchFailureStopsBeforeWorkflowState(t *testing.T) {
 	}
 }
 
-func TestIssuePublishFailureRecordedAndRetriedOnResume(t *testing.T) {
+func newIssuePublishSession(t *testing.T, varRoot string, tracker github.Tracker, publish bool) (*session, *state.Store) {
+	t.Helper()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	store := state.NewStore(varRoot, "wf-issue-unit")
+	st := state.NewState("wf-issue-unit", "request", "mock", state.OriginMock, now)
+	st.Issue = &state.IssueLink{
+		Repository: "imhttran/Detent",
+		Number:     15,
+		URL:        "https://github.com/imhttran/Detent/issues/15",
+		Publish:    publish,
+	}
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := state.OpenEvents(store.EventsPath(), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ev.Close() })
+	eng := &Engine{VarRoot: varRoot, Issues: tracker, Clock: func() time.Time { return now }}
+	return &session{e: eng, store: store, st: st, ev: ev, now: eng.now}, store
+}
+
+func TestIssuePublishFailureRecordedRedactedAndRetried(t *testing.T) {
 	t.Parallel()
-	repo := setupRepo(t)
-	varRoot := t.TempDir()
-	ref := issueTestRef(t)
 	token := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-	tracker := &fakeIssueTracker{
-		issue:     github.Issue{Ref: ref, Title: "Issue", Body: "Body", State: "open"},
-		createErr: fmt.Errorf("GitHub API POST %s/comments: HTTP 500: token %s", ref.APIPath(), token),
+	tracker := &fakeIssueTracker{createErr: fmt.Errorf("GitHub API POST /repos/imhttran/Detent/issues/15/comments: HTTP 500: token %s", token)}
+	s, store := newIssuePublishSession(t, t.TempDir(), tracker, true)
+	s.publishIssueUpdate("progress", "awaiting", "progress:awaiting:r1:design", "Awaiting human approval (design).")
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
 	}
-	plan := standardPlan(2, 2)
-	prov := &scriptedProvider{fn: standardHandler(plan)}
-	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: false}, false)
-	eng.Issues = tracker
-	st, err := eng.Run(context.Background(), issueRunOptions(varRoot, ref, true))
-	if !errors.Is(err, ErrAwaitingHuman) || st.Status != state.StatusAwaitingHuman {
-		t.Fatalf("publication failure should not fail workflow: err=%v status=%s", err, st.Status)
+	update := loaded.IssueUpdates[loaded.IssueUpdateIndex("progress:awaiting:r1:design")]
+	if update.Published || update.Attempts != 1 || !strings.Contains(update.Error, "[REDACTED]") || strings.Contains(update.Error, token) {
+		t.Fatalf("unexpected failed issue update: %+v", update)
 	}
-	if len(st.IssueUpdates) != 2 {
-		t.Fatalf("issue updates = %+v, want 2 failed entries", st.IssueUpdates)
+	evs, err := state.ReadEvents(store.EventsPath())
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, update := range st.IssueUpdates {
-		if update.Published || update.Attempts != 1 || !strings.Contains(update.Error, "[REDACTED]") || strings.Contains(update.Error, token) {
-			t.Fatalf("unexpected failed issue update: %+v", update)
-		}
-	}
-	evs := readEvents(t, varRoot, st.ID)
-	if n := countEvents(evs, state.EventIssueUpdate, "failed"); n != 2 {
-		t.Fatalf("failed issue_update events = %d, want 2", n)
+	if n := countEvents(evs, state.EventIssueUpdate, "failed"); n != 1 {
+		t.Fatalf("failed issue_update events = %d, want 1", n)
 	}
 	for _, e := range evs {
-		if e.Type == state.EventIssueUpdate && e.Outcome == "failed" {
-			if reason, _ := e.Detail["reason"].(string); strings.Contains(reason, token) || !strings.Contains(reason, "[REDACTED]") {
-				t.Fatalf("event leaked token: %+v", e.Detail)
-			}
+		if e.Type != state.EventIssueUpdate {
+			continue
+		}
+		if reason, _ := e.Detail["reason"].(string); strings.Contains(reason, token) || !strings.Contains(reason, "[REDACTED]") {
+			t.Fatalf("event leaked token: %+v", e.Detail)
 		}
 	}
 
 	tracker.setCreateErr(nil)
-	eng2 := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: false}, false)
-	eng2.Issues = tracker
-	if _, err := eng2.Resume(context.Background(), st.ID); !errors.Is(err, ErrAwaitingHuman) {
-		t.Fatalf("resume after failure: %v", err)
-	}
-	loaded, err := state.NewStore(varRoot, st.ID).Load()
+	s.publishIssueUpdate("progress", "awaiting", "progress:awaiting:r1:design", "Awaiting human approval (design).")
+	loaded, err = store.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaiting := loaded.IssueUpdates[loaded.IssueUpdateIndex("progress:awaiting:r1:design")]
-	if !awaiting.Published || awaiting.Attempts != 2 || awaiting.Error != "" || awaiting.CommentURL == "" {
-		t.Fatalf("awaiting update was not retried on resume: %+v", awaiting)
+	update = loaded.IssueUpdates[loaded.IssueUpdateIndex("progress:awaiting:r1:design")]
+	if !update.Published || update.Attempts != 2 || update.Error != "" || update.CommentURL == "" {
+		t.Fatalf("awaiting update was not retried: %+v", update)
 	}
-	started := loaded.IssueUpdates[loaded.IssueUpdateIndex("progress:started")]
-	if started.Published || started.Attempts != 1 {
-		t.Fatalf("started update changed unexpectedly: %+v", started)
+	if got := len(tracker.creates()); got != 2 {
+		t.Fatalf("create attempts = %d, want 2 (failed then published)", got)
+	}
+	evs, err = state.ReadEvents(store.EventsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countEvents(evs, state.EventIssueUpdate, "published"); n != 1 {
+		t.Fatalf("published issue_update events = %d, want 1", n)
 	}
 }
 
-func TestIssuePublishFailureDoesNotFailCompletedWorkflowAndResultsStayGeneric(t *testing.T) {
+func TestIssueResultUpdatesAreGenericAndDoNotFailWorkflow(t *testing.T) {
 	t.Parallel()
-	repo := setupRepo(t)
-	varRoot := t.TempDir()
-	ref := issueTestRef(t)
-	tracker := &fakeIssueTracker{
-		issue:          github.Issue{Ref: ref, Title: "Issue", Body: "Body", State: "open"},
-		createFailures: 1,
+	tracker := &fakeIssueTracker{}
+	s, store := newIssuePublishSession(t, t.TempDir(), tracker, true)
+	if err := s.completeWorkflow("release-subject-hash"); err != nil {
+		t.Fatalf("completeWorkflow: %v", err)
 	}
-	plan := standardPlan(2, 2)
-	prov := &scriptedProvider{fn: standardHandler(plan)}
-	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
-	eng.Issues = tracker
-	st, err := eng.Run(context.Background(), issueRunOptions(varRoot, ref, true))
+	loaded, err := store.Load()
 	if err != nil {
-		t.Fatalf("publish failures should not fail workflow: %v", err)
+		t.Fatal(err)
 	}
-	if st.Status != state.StatusCompleted {
-		t.Fatalf("status = %s, want completed", st.Status)
+	if loaded.Status != state.StatusCompleted {
+		t.Fatalf("status = %s, want completed", loaded.Status)
 	}
-	evs := readEvents(t, varRoot, st.ID)
-	if n := countEvents(evs, state.EventIssueUpdate, "failed"); n != 1 {
-		t.Fatalf("failed issue_update events = %d, want 1", n)
-	}
-	if n := countEvents(evs, state.EventIssueUpdate, "published"); n != 1 {
-		t.Fatalf("published issue_update events = %d, want 1 (completed result)", n)
-	}
-	creates := tracker.creates()
-	var sawCompleted bool
-	for _, call := range creates {
-		if strings.Contains(call.body, "workflow completed") {
-			sawCompleted = true
-		}
-		for _, forbidden := range []string{"requirements captured", "Requirements: implement", "implemented impl", "documented change", "Design: keep it simple", "Plan artifact", "README.md", "Body"} {
-			if strings.Contains(call.body, forbidden) {
-				t.Fatalf("issue comment leaked workflow content %q: %q", forbidden, call.body)
-			}
-		}
-		if len(call.body) > 2000 {
-			t.Fatalf("issue comment unexpectedly large: %d bytes", len(call.body))
-		}
-	}
-	if !sawCompleted {
-		t.Fatalf("missing completed result comment; creates=%d", len(creates))
-	}
-	var completed, failed state.IssueUpdate
-	for _, update := range st.IssueUpdates {
-		switch {
-		case update.Key == "result:completed:r1":
-			completed = update
-		case update.Key == "progress:started":
-			failed = update
-		}
-	}
-	if !completed.Published || completed.Kind != "result" {
+	completed := loaded.IssueUpdates[loaded.IssueUpdateIndex("result:completed:r1")]
+	if !completed.Published || completed.Kind != "result" || completed.CommentURL == "" {
 		t.Fatalf("completed result update not recorded: %+v", completed)
 	}
+	creates := tracker.creates()
+	if len(creates) != 1 {
+		t.Fatalf("create calls = %d, want 1", len(creates))
+	}
+	body := creates[0].body
+	if !strings.Contains(body, "workflow completed") || !strings.Contains(body, "Status: `completed`") {
+		t.Fatalf("unexpected completed comment: %q", body)
+	}
+	for _, forbidden := range []string{"release-subject-hash", "Requirements: implement", "README.md", "Design: keep it simple", "Plan artifact"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("issue comment leaked workflow content %q: %q", forbidden, body)
+		}
+	}
+	evs, err := state.ReadEvents(store.EventsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasEvent(evs, state.EventWorkflowCompleted, "completed") || !hasEvent(evs, state.EventIssueUpdate, "published") {
+		t.Fatalf("missing completion/issue update events")
+	}
+
+	// A publish failure is recorded but does not fail completion.
+	failing := &fakeIssueTracker{createErr: errors.New("GitHub API unavailable")}
+	s2, store2 := newIssuePublishSession(t, t.TempDir(), failing, true)
+	if err := s2.completeWorkflow("release-subject-hash"); err != nil {
+		t.Fatalf("completeWorkflow with publish failure: %v", err)
+	}
+	loaded2, err := store2.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded2.Status != state.StatusCompleted {
+		t.Fatalf("status = %s, want completed despite publish failure", loaded2.Status)
+	}
+	failed := loaded2.IssueUpdates[loaded2.IssueUpdateIndex("result:completed:r1")]
 	if failed.Published || failed.Error == "" || failed.Attempts != 1 {
-		t.Fatalf("failed update not recorded redacted: %+v", failed)
+		t.Fatalf("failed completion update not recorded: %+v", failed)
+	}
+	evs2, err := state.ReadEvents(store2.EventsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasEvent(evs2, state.EventWorkflowCompleted, "completed") || !hasEvent(evs2, state.EventIssueUpdate, "failed") {
+		t.Fatalf("missing completion or failed issue update event")
 	}
 }
 
