@@ -12,6 +12,7 @@ import (
 )
 
 func TestRunPersistsWorkflowName(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(1, 1))}
@@ -66,6 +67,7 @@ func TestRunPersistsWorkflowName(t *testing.T) {
 }
 
 func TestRunAllowsDuplicateWorkflowNames(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(1, 1))}
@@ -101,6 +103,7 @@ func TestRunAllowsDuplicateWorkflowNames(t *testing.T) {
 }
 
 func TestRunRejectsInvalidWorkflowNameBeforePersistingState(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(1, 1))}

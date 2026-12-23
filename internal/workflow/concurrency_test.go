@@ -56,6 +56,7 @@ func readAppliedRecord(t *testing.T, varRoot, id string) AppliedRecord {
 }
 
 func TestUnrelatedSourceDocumentationEditDuringWorkflow(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -94,6 +95,7 @@ func TestUnrelatedSourceDocumentationEditDuringWorkflow(t *testing.T) {
 }
 
 func TestSourceChangeInEarlierWorkflowPathConflictsLaterTask(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := []state.TaskSpec{
@@ -131,6 +133,7 @@ func TestSourceChangeInEarlierWorkflowPathConflictsLaterTask(t *testing.T) {
 }
 
 func TestUnrelatedDocumentationEditInSharedScopeDirectory(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := planForScope("docs/")
@@ -161,6 +164,7 @@ func TestUnrelatedDocumentationEditInSharedScopeDirectory(t *testing.T) {
 }
 
 func TestConflictingSourceChangeDuringWorkflowFailsClosed(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -197,6 +201,7 @@ func TestConflictingSourceChangeDuringWorkflowFailsClosed(t *testing.T) {
 }
 
 func TestProtectedSourceChangeDuringWorkflowFailsClosed(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -221,6 +226,7 @@ func TestProtectedSourceChangeDuringWorkflowFailsClosed(t *testing.T) {
 }
 
 func TestApplyAllowsUnrelatedSourceChange(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -242,6 +248,7 @@ func TestApplyAllowsUnrelatedSourceChange(t *testing.T) {
 }
 
 func TestApplyRejectsConflictingSourceChange(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -263,6 +270,7 @@ func TestApplyRejectsConflictingSourceChange(t *testing.T) {
 }
 
 func TestApplyRejectsProtectedSourceChange(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -281,6 +289,7 @@ func TestApplyRejectsProtectedSourceChange(t *testing.T) {
 }
 
 func TestConflictingAppliesAllowOnlyOneWorkflow(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := planForScope("README.md")
@@ -306,6 +315,7 @@ func TestConflictingAppliesAllowOnlyOneWorkflow(t *testing.T) {
 }
 
 func TestUnrelatedWorkflowsAndConcurrentApplies(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	planA := planForScope("README.md")
@@ -377,6 +387,7 @@ func TestUnrelatedWorkflowsAndConcurrentApplies(t *testing.T) {
 }
 
 func TestConcurrentConflictingAppliesAllowExactlyOne(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := planForScope("README.md")
@@ -427,7 +438,9 @@ func TestConcurrentConflictingAppliesAllowExactlyOne(t *testing.T) {
 }
 
 func TestApplyAndResumeFailClosedOnMissingOrInvalidBaseline(t *testing.T) {
+	t.Parallel()
 	t.Run("missing baseline record", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -448,6 +461,7 @@ func TestApplyAndResumeFailClosedOnMissingOrInvalidBaseline(t *testing.T) {
 		}
 	})
 	t.Run("corrupt baseline record", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -464,6 +478,7 @@ func TestApplyAndResumeFailClosedOnMissingOrInvalidBaseline(t *testing.T) {
 		}
 	})
 	t.Run("baseline owner mismatch", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -491,6 +506,7 @@ func TestApplyAndResumeFailClosedOnMissingOrInvalidBaseline(t *testing.T) {
 		}
 	})
 	t.Run("resume missing baseline record", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -509,6 +525,7 @@ func TestApplyAndResumeFailClosedOnMissingOrInvalidBaseline(t *testing.T) {
 		}
 	})
 	t.Run("legacy state keeps strict fingerprint", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)

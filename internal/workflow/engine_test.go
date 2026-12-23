@@ -19,6 +19,7 @@ import (
 )
 
 func TestClarificationFlowAndLimit(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -126,6 +127,7 @@ func TestClarificationFlowAndLimit(t *testing.T) {
 }
 
 func TestClarificationInParallelBatchPreservesSiblingTask(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -193,6 +195,7 @@ func TestClarificationInParallelBatchPreservesSiblingTask(t *testing.T) {
 }
 
 func TestParallelClarificationsDoNotOverwritePending(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -252,6 +255,7 @@ func TestParallelClarificationsDoNotOverwritePending(t *testing.T) {
 }
 
 func TestSelectBatchRunsHighImpactTasksAlone(t *testing.T) {
+	t.Parallel()
 	hi := &state.TaskState{Spec: state.TaskSpec{Key: "review-a", Skill: "review", HighImpact: true}}
 	lo := &state.TaskState{Spec: state.TaskSpec{Key: "review-b", Skill: "review"}}
 	batch := selectBatch([]*state.TaskState{hi, lo})
@@ -261,6 +265,7 @@ func TestSelectBatchRunsHighImpactTasksAlone(t *testing.T) {
 }
 
 func TestDownstreamClarificationResetsRequirementsAttemptBudget(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -306,6 +311,7 @@ func TestDownstreamClarificationResetsRequirementsAttemptBudget(t *testing.T) {
 }
 
 func TestProviderBindingsPersistForResume(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	prov := &scriptedProvider{fn: standardHandler(standardPlan(2, 2))}
@@ -350,6 +356,7 @@ func TestProviderBindingsPersistForResume(t *testing.T) {
 }
 
 func TestScheduledFallbackRequiresEnabledFallback(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	eng := newTestEngine(t, repo, varRoot, &scriptedProvider{}, &fakeVerifier{}, nil, false)
@@ -383,6 +390,7 @@ func TestScheduledFallbackRequiresEnabledFallback(t *testing.T) {
 }
 
 func TestResumeRefusesWorkflowWithoutRoleBindings(t *testing.T) {
+	t.Parallel()
 	varRoot := t.TempDir()
 	eng := newTestEngine(t, setupRepo(t), varRoot, &scriptedProvider{}, &fakeVerifier{}, nil, false)
 	st := state.NewState("wf-legacy", "Build it.", provider.ProviderClaude, state.OriginRealProvider, time.Now().UTC())
@@ -396,7 +404,9 @@ func TestResumeRefusesWorkflowWithoutRoleBindings(t *testing.T) {
 }
 
 func TestRetryAndFallback(t *testing.T) {
+	t.Parallel()
 	t.Run("retry then success", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -436,6 +446,7 @@ func TestRetryAndFallback(t *testing.T) {
 	})
 
 	t.Run("fallback after primary exhausted", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -472,6 +483,7 @@ func TestRetryAndFallback(t *testing.T) {
 	})
 
 	t.Run("fallback disabled fails", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -493,6 +505,7 @@ func TestRetryAndFallback(t *testing.T) {
 	})
 
 	t.Run("config fallback disabled disables mock fallback", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -515,6 +528,7 @@ func TestRetryAndFallback(t *testing.T) {
 	})
 
 	t.Run("invalid output never falls back", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -540,6 +554,7 @@ func TestRetryAndFallback(t *testing.T) {
 	})
 
 	t.Run("provider policy fails immediately", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -565,6 +580,7 @@ func TestRetryAndFallback(t *testing.T) {
 	})
 
 	t.Run("result failed retries without fallback", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -591,6 +607,7 @@ func TestRetryAndFallback(t *testing.T) {
 }
 
 func TestVerificationFailureRollbackAndRetry(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -642,10 +659,12 @@ func TestVerificationFailureRollbackAndRetry(t *testing.T) {
 }
 
 func TestPolicyViolationsAndControlledFaults(t *testing.T) {
+	t.Parallel()
 	plan := standardPlan(2, 2)
 	std := standardHandler(plan)
 
 	t.Run("out of scope file", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -685,6 +704,7 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 	})
 
 	t.Run("protected path", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -706,6 +726,7 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 	})
 
 	t.Run("secret-like content", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -727,6 +748,7 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 	})
 
 	t.Run("read-only task changes files", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -748,6 +770,7 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 	})
 
 	t.Run("controlled out_of_scope fault", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: std}
@@ -779,6 +802,7 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 	})
 
 	t.Run("controlled verify_fail fault retries and rolls back", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: std}
@@ -802,9 +826,11 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 }
 
 func TestReviewReplanAndLimit(t *testing.T) {
+	t.Parallel()
 	plan := standardPlan(2, 2)
 	std := standardHandler(plan)
 	t.Run("changes required replans and completes", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		var reviewCalls int32
@@ -853,6 +879,7 @@ func TestReviewReplanAndLimit(t *testing.T) {
 	})
 
 	t.Run("replan limit fails workflow", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
@@ -887,6 +914,7 @@ func TestReviewReplanAndLimit(t *testing.T) {
 	})
 
 	t.Run("controlled changes_required fault triggers replan", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		prov := &scriptedProvider{fn: std}
@@ -919,7 +947,9 @@ func TestReviewReplanAndLimit(t *testing.T) {
 }
 
 func TestParallelReadsAndMutatingExclusivity(t *testing.T) {
+	t.Parallel()
 	t.Run("seed read-only tasks overlap and join", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -966,6 +996,7 @@ func TestParallelReadsAndMutatingExclusivity(t *testing.T) {
 	})
 
 	t.Run("mutating tasks are exclusive", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := []state.TaskSpec{
@@ -995,6 +1026,7 @@ func TestParallelReadsAndMutatingExclusivity(t *testing.T) {
 }
 
 func TestSafeStopAndResume(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -1079,6 +1111,7 @@ func TestSafeStopAndResume(t *testing.T) {
 }
 
 func TestInfrastructureFailureStopsWithoutRetry(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(3, 2)
@@ -1144,6 +1177,7 @@ func TestInfrastructureFailureStopsWithoutRetry(t *testing.T) {
 }
 
 func TestBaselineSandboxFailureStopsBeforeProviderDispatch(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -1188,7 +1222,9 @@ func TestBaselineSandboxFailureStopsBeforeProviderDispatch(t *testing.T) {
 }
 
 func TestUpstreamArtifactChangeReplansWithGovernance(t *testing.T) {
+	t.Parallel()
 	t.Run("upstream digest change requires fresh approval and preserves lineage", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan1 := standardPlan(2, 2)
@@ -1405,6 +1441,7 @@ func TestUpstreamArtifactChangeReplansWithGovernance(t *testing.T) {
 	})
 
 	t.Run("upstream replanning is bounded by the configured limit", func(t *testing.T) {
+		t.Parallel()
 		repo := setupRepo(t)
 		varRoot := t.TempDir()
 		plan := standardPlan(2, 2)
@@ -1459,6 +1496,7 @@ func TestUpstreamArtifactChangeReplansWithGovernance(t *testing.T) {
 }
 
 func TestClarificationDuringImplementationReplansUpstream(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -1512,6 +1550,7 @@ func TestClarificationDuringImplementationReplansUpstream(t *testing.T) {
 }
 
 func TestFailedWorkflowResumeUsesRemainingBudget(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -1576,6 +1615,7 @@ func TestFailedWorkflowResumeUsesRemainingBudget(t *testing.T) {
 }
 
 func TestFailedWorkflowResumeRefusesExhaustedBudget(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -1611,6 +1651,7 @@ func TestFailedWorkflowResumeRefusesExhaustedBudget(t *testing.T) {
 }
 
 func TestReleasePromptContainsEvidenceBoundaryAndReportPaths(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)

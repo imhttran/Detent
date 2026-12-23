@@ -308,6 +308,9 @@ func LockPaths(varRoot string, paths []string) (func(), error) {
 	var files []*os.File
 	release := func() {
 		for i := len(files) - 1; i >= 0; i-- {
+			// Release explicitly so an inherited descriptor in a concurrently
+			// forked child cannot keep the path locked until it execs.
+			_ = syscall.Flock(int(files[i].Fd()), syscall.LOCK_UN)
 			_ = files[i].Close()
 		}
 	}

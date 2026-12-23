@@ -256,6 +256,7 @@ func (s *scn) cancelledResume() (*state.State, error) {
 }
 
 func TestGoldenTraces(t *testing.T) {
+	t.Parallel()
 	leak := func(req provider.Request) {
 		_ = os.WriteFile(filepath.Join(req.WorkspaceDir, "leak.txt"), []byte("leak\n"), 0o644)
 	}
@@ -562,6 +563,9 @@ func TestGoldenTraces(t *testing.T) {
 		}
 	}
 	for name, fn := range scenarios {
-		t.Run(name, fn)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fn(t)
+		})
 	}
 }

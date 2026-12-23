@@ -362,7 +362,12 @@ func (s *Store) Lock() (unlock func(), err error) {
 		f.Close()
 		return nil, fmt.Errorf("state: workflow %s is in use by another detent process: %w", s.WorkflowID, err)
 	}
-	return func() { f.Close() }, nil
+	return func() {
+		// Release explicitly before closing: a concurrently forked child may
+		// inherit the descriptor and keep the lock until it execs.
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
 }
 
 func (s *Store) Save(st *State) error {

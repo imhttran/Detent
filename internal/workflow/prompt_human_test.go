@@ -9,6 +9,7 @@ import (
 )
 
 func TestTerminalPrompterApproval(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	p := &TerminalPrompter{In: strings.NewReader("\n\nyes\n"), Out: &out, TTYCheck: func() bool { return true }}
 	if !p.Interactive() {
@@ -37,6 +38,7 @@ func TestTerminalPrompterApproval(t *testing.T) {
 }
 
 func TestTerminalPrompterClarifyAndErrors(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	p := &TerminalPrompter{In: strings.NewReader("\n7 days\n410\n"), Out: &out, TTYCheck: func() bool { return true }}
 	answers, err := p.Clarify(context.Background(), "requirements", []string{"Default expiry?", "Expired response?"})
@@ -78,6 +80,7 @@ func TestTerminalPrompterClarifyAndErrors(t *testing.T) {
 }
 
 func TestAwaitingHumanErrorMessage(t *testing.T) {
+	t.Parallel()
 	err := &AwaitingHumanError{
 		WorkflowID:  "wf-1",
 		Kind:        "clarification",

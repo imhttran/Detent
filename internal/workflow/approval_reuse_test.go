@@ -21,6 +21,7 @@ func taskPrompts(p *fakePrompter) int {
 }
 
 func TestTaskApprovalReusedAcrossReplanForUnchangedSubject(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -74,6 +75,7 @@ func TestTaskApprovalReusedAcrossReplanForUnchangedSubject(t *testing.T) {
 }
 
 func TestLatestTaskApprovalNotReusedAfterRejection(t *testing.T) {
+	t.Parallel()
 	st := &state.State{Approvals: []state.Approval{
 		{Kind: state.ApprovalTask, Task: "impl", SubjectHash: "h", Revision: 1, Decision: state.DecisionApproved},
 		{Kind: state.ApprovalTask, Task: "impl", SubjectHash: "h", Revision: 2, Decision: state.DecisionRejected},
@@ -88,6 +90,7 @@ func TestLatestTaskApprovalNotReusedAfterRejection(t *testing.T) {
 }
 
 func TestEmptyDiffHighImpactTaskSkipsApproval(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	varRoot := t.TempDir()
 	plan := standardPlan(2, 2)
@@ -117,6 +120,7 @@ func TestEmptyDiffHighImpactTaskSkipsApproval(t *testing.T) {
 }
 
 func TestResultSubjectHashBindsVerdictAndArtifacts(t *testing.T) {
+	t.Parallel()
 	base := skill.Result{Status: "OK", Summary: "s", Findings: []string{"f"}, Artifacts: []skill.ArtifactContent{{Name: "a.md", Content: "x"}}}
 	h := resultSubjectHash(base)
 	for name, mut := range map[string]func(*skill.Result){
