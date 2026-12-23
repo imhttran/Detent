@@ -59,7 +59,7 @@ The following enhancements are explicitly deferred and are **not implemented** i
 | Improved one-shot execution                          | Deferred | Refine provider one-shot prompt/result handling and diagnostics without adding a custom agent loop.                                |
 | Noninteractive clarification                         | Deferred | Operator-side answer submission for clarification checkpoints beyond the current TTY-only path.                                    |
 | Workflow visualization                               | Deferred | Local visualization of task graphs, states, and checkpoints without adding an unapproved service boundary.                         |
-| Advanced metrics and provider performance comparison | Deferred | Per-model/per-provider latency, attempt, and outcome breakdowns plus provider comparison reporting.                                |
+| Advanced metrics and provider performance comparison | Partial  | Attempt outcome, latency, and recovery breakdowns are implemented; filters, export, and comparison reporting remain.               |
 | Cross-platform sandboxing                            | Deferred | Non-macOS verification isolation to replace the deprecated macOS-only `sandbox-exec` profile.                                      |
 | HTTP API and dashboard                               | Deferred | Optional operator API/UI outside the current CLI-only design.                                                                      |
 | Distributed execution                                | Deferred | Multi-host scheduling or shared state beyond the single-writer local store.                                                        |
