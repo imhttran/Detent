@@ -55,7 +55,7 @@
               "objective": "Update the example README.",
               "depends_on": [],
               "mutating": true,
-              "write_scope": ["README.md"],
+              "write_scope": ["README.md", "notes/changes.md"],
               "max_attempts": 2,
               "high_impact": false
             },

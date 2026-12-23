@@ -212,6 +212,15 @@ func TestPolicyChecks(t *testing.T) {
 	if ScopeAuthorized("srcX/", []string{"src/"}) || ScopeAuthorized("docs/", []string{"src/", "README.md"}) {
 		t.Fatalf("unauthorized scope accepted")
 	}
+	if !ScopeCovers("fixtures/", "fixtures/data/a.json") || !ScopeCovers("fixtures/", "fixtures/") || !ScopeCovers("README.md", "README.md") {
+		t.Fatalf("scope coverage rejected an included path")
+	}
+	if ScopeCovers("fixtures/", "fixturesX/a.json") || ScopeCovers("README.md", "notes/") || ScopeCovers("fixtures/data.json", "fixtures/") {
+		t.Fatalf("scope coverage accepted an excluded path")
+	}
+	if !ScopesOverlap("fixtures/", "fixtures/data/a.json") || !ScopesOverlap("fixtures/data/a.json", "fixtures/") || ScopesOverlap("schema/", "fixtures/") {
+		t.Fatalf("scope overlap classification wrong")
+	}
 	v := policy.CheckDiff([]string{"src/main/"}, true, []string{"Makefile", "README.md", "notes/protected.md"}, []byte("+hello\n"))
 	if len(v) < 3 {
 		t.Fatalf("expected protected, out-of-scope, unauthorized violations, got %v", v)

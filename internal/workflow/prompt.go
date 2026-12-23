@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/imhttran/Detent/internal/config"
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
 	"github.com/imhttran/Detent/internal/workspace"
@@ -36,6 +37,7 @@ type PromptOptions struct {
 	ReleaseCheck          string
 	ProtectedPaths        []string
 	AuthorizedWriteScopes []string
+	PlanningConstraints   []config.PlanningConstraint
 }
 
 func BuildPrompt(o PromptOptions) (string, error) {
@@ -78,6 +80,15 @@ func BuildPrompt(o PromptOptions) (string, error) {
 		write("Every mutating task must declare a non-empty `write_scope` of repository-relative paths (a trailing `/` means a directory prefix); read-only tasks must use an empty array. Write scopes must never name protected paths. `max_attempts` must be 1..3 (use 2 for normal tasks, 1 for simple low-risk documentation if appropriate). Set `high_impact` true only for changes needing explicit diff/artifact approval.\n")
 		if len(o.AuthorizedWriteScopes) > 0 {
 			write("Operator-authorized repository write scopes: %s. Every declared write scope must be contained within one of these configured scopes.\n", strings.Join(o.AuthorizedWriteScopes, ", "))
+		}
+		write("Before planning, inspect the tracked files for existing tests, fixtures, and required compilation or build dependencies (such as module and lock files). When a change requires updating any of them, include those paths in that same task's `write_scope`. Never assume Detent will broaden a `write_scope` or the operator-authorized write scopes automatically.\n")
+		write("Every mutating task must be able to pass the configured verification gate inside its own write scope. Verification handoff rules: every testing task must transitively depend on every implementation task, and every review task must transitively depend on every mutating task and every testing task.\n")
+		if len(o.PlanningConstraints) > 0 {
+			write("Configured planning constraints (enforced before approval):\n")
+			for i, c := range o.PlanningConstraints {
+				write("- %s: a mutating task write scope touching %s must also include %s in the same `write_scope`.\n", constraintLabel(i, c), quotePaths(c.WhenWriting), quotePaths(c.Requires))
+			}
+			write("\n")
 		}
 		write("Prefer the simplest reliable decomposition. Independent read-only tasks (for example correctness and security reviews) may share dependencies and run in parallel; mutating tasks run exclusively. Do not plan commits, pushes, or evidence documents.\n\n")
 	}

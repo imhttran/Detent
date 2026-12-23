@@ -99,7 +99,7 @@ flowchart TD
 - Only tasks whose dependencies are `done` are eligible. Incomplete seed tasks block planned tasks until seed stages finish.
 - If any ready task is mutating, `high_impact`, or requires an approval checkpoint under the active policy, exactly one runs exclusively. Approval-requiring tasks never share a batch, so two results cannot compete for the single pending checkpoint.
 - If only read-only tasks that need no approval are ready, at most two run concurrently in one batch; batches synchronize before results are processed; dependencies implement joins.
-- Planned tasks must include at least one mutating `implementation`, `testing`, `documentation`, `review`, and exactly one read-only `release` task; `release` must transitively depend on every other planned task. Invalid DAGs (unknown dependencies, cycles, duplicate keys, seed-key collisions, invalid skills or write scopes, scopes outside authorized scopes, missing required stages, or a release task that is not the join) are rejected before approval.
+- Planned tasks must include at least one mutating `implementation`, `testing`, `documentation`, `review`, and exactly one read-only `release` task; `release` must transitively depend on every other planned task. Testing tasks must transitively depend on every implementation task, and review tasks must transitively depend on every mutating and testing task. Mutating task write scopes must cover every path required by any configured planning constraint they trigger; Detent rejects the plan instead of broadening a scope. Invalid DAGs (unknown dependencies, cycles, duplicate keys, seed-key collisions, invalid skills or write scopes, scopes outside authorized scopes, unmet planning constraints, missing verification handoffs, missing required stages, or a release task that is not the join) are rejected before approval or mutation.
 
 ## Installation and setup
 
@@ -139,7 +139,14 @@ Run Detent from the target repository root (the directory containing the target 
     "reports": ["reports/verify.txt"],
     "authorized_write_scopes": ["README.md", "notes/"],
     "protected_paths": ["scripts/", "vendor/"],
-    "brownfield_paths": ["src/"]
+    "brownfield_paths": ["src/"],
+    "planning_constraints": [
+        {
+            "name": "README changes include change notes",
+            "when_writing": ["README.md"],
+            "requires": ["notes/changes.md"]
+        }
+    ]
 }
 ```
 
@@ -147,6 +154,7 @@ Run Detent from the target repository root (the directory containing the target 
 - **`authorized_write_scopes`** is required and non-empty. Planned mutating-task write scopes must be contained within a configured scope, and policy checks reject changed files outside them.
 - **`protected_paths`** adds to the built-in protected paths. Each entry covers itself and everything below it, matched without regard to case. `.git`, `.gitignore`, and `.gitattributes` are protected at any depth. Built-ins always include `.git/`, `.github/`, `.githooks/`, `.agents/`, `.claude/`, `scripts/`, `config/`, `var/`, `.detent/`, `Makefile`, `detent.json`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.editorconfig`, and `.gitattributes`.
 - **`reports`** lists workspace-relative report paths shown in the release prompt. **`brownfield_paths`** lists existing paths that trigger optional impact analysis, together with requests mentioning "brownfield" or "existing codebase".
+- **`planning_constraints`** is optional and declares write-scope couplings (for example, schema changes that require fixture updates, tests, or compilation/build dependencies). Each entry has a `name`, `when_writing`, and `requires` list of repository-relative paths using write-scope syntax (`"/"` means a directory prefix). A mutating task whose write scope touches `when_writing` must cover every `requires` path in that same write scope; otherwise the plan is rejected before approval or mutation, and Detent never broadens a scope automatically. Every `requires` path must be writable within `authorized_write_scopes` and must not be protected. The planning prompt lists configured constraints and instructs the planner to include existing tests, fixtures, and required compilation dependencies.
 - The target directory must be the top level of its Git repository and must gitignore `var/`.
 - **Infrastructure preflight:** before warm-up, baseline, or any provider dispatch, `run` and `resume` validate the actual workflow workspace and verification configuration: the workspace, cache, and temp paths; every configured command executable using the workflow's workspace-relative and PATH resolution; the verification sandbox profile; writable workspace, cache, temp, and tool cache directories under the sandbox; and denial of writes outside them. A failure is recorded as an `infrastructure_failure` verification event and fails the workflow as an infrastructure failure before provider dispatch; it is never retried or passed to fallback. Because preflight runs before `warm`, every configured command executable must already resolve in the workspace copy or workflow PATH.
 - Strict JSON is enforced: unknown fields, trailing data, empty commands, escaping paths, and missing required fields are rejected before any task runs.

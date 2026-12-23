@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/imhttran/Detent/internal/config"
 	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
@@ -825,6 +826,63 @@ func TestPolicyViolationsAndControlledFaults(t *testing.T) {
 	})
 }
 
+func TestPlanningConstraintsRejectBeforeMutation(t *testing.T) {
+	t.Parallel()
+	constraint := config.PlanningConstraint{
+		Name:        "README changes include change notes",
+		WhenWriting: []string{"README.md"},
+		Requires:    []string{"notes/changes.md"},
+	}
+	t.Run("infeasible scope/gate plan rejected before mutation", func(t *testing.T) {
+		t.Parallel()
+		repo := setupRepo(t)
+		varRoot := t.TempDir()
+		plan := standardPlan(2, 2)
+		prov := &scriptedProvider{fn: standardHandler(plan)}
+		eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
+		eng.Target.AuthorizedWriteScopes = []string{"README.md", "notes/"}
+		eng.Target.PlanningConstraints = []config.PlanningConstraint{constraint}
+		st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+		if err == nil || st.Status != state.StatusFailed {
+			t.Fatalf("expected failed workflow, err=%v status=%s", err, st.Status)
+		}
+		if got := len(prov.CallsFor("planning")); got != 2 {
+			t.Fatalf("planning calls = %d, want 2", got)
+		}
+		for _, key := range []string{"impl", "tests", "docs", "review", "release"} {
+			if got := len(prov.CallsFor(key)); got != 0 {
+				t.Fatalf("task %s ran %d times before infeasible plan was rejected", key, got)
+			}
+		}
+		calls := prov.CallsFor("planning")
+		if !strings.Contains(calls[1].Prompt, "not broadened automatically") || !strings.Contains(calls[1].Prompt, "notes/changes.md") {
+			t.Fatalf("planning retry prompt missing constraint feedback")
+		}
+		if task := st.Task("impl"); task != nil {
+			t.Fatalf("implementation task was created before plan approval: %+v", task)
+		}
+	})
+	t.Run("satisfied constraint completes", func(t *testing.T) {
+		t.Parallel()
+		repo := setupRepo(t)
+		varRoot := t.TempDir()
+		plan := standardPlan(2, 2)
+		plan[0].WriteScope = []string{"README.md", "notes/changes.md"}
+		plan[2].WriteScope = []string{"README.md", "notes/changes.md"}
+		prov := &scriptedProvider{fn: standardHandler(plan)}
+		eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
+		eng.Target.AuthorizedWriteScopes = []string{"README.md", "notes/"}
+		eng.Target.PlanningConstraints = []config.PlanningConstraint{constraint}
+		st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if st.Status != state.StatusCompleted {
+			t.Fatalf("status = %s, want completed", st.Status)
+		}
+	})
+}
+
 func TestReviewReplanAndLimit(t *testing.T) {
 	t.Parallel()
 	plan := standardPlan(2, 2)
@@ -1241,7 +1299,7 @@ func TestUpstreamArtifactChangeReplansWithGovernance(t *testing.T) {
 			HighImpact:  false,
 		})
 		for i := range plan2 {
-			if plan2[i].Skill == "release" {
+			if plan2[i].Skill == "release" || plan2[i].Skill == "review" {
 				plan2[i].DependsOn = append(plan2[i].DependsOn, "verify-clarified")
 			}
 		}

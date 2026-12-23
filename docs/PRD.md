@@ -24,7 +24,7 @@ Non-goals:
 ### FR-1 Workflow lifecycle and task graph
 
 - Seed tasks are `requirements`, optional `impact` for brownfield work, `architecture`, and `planning`.
-- Planning returns a task graph validated before approval: valid canonical skills, unique task keys with no seed collisions, acyclic dependencies, required lifecycle coverage (`implementation`, `testing`, `documentation`, `review`, `release`), at least one mutating implementation, exactly one read-only release task that transitively depends on every other planned task, valid retry budgets (1–3), valid write scopes, and scopes within operator-authorized write scopes.
+- Planning returns a task graph validated before approval or mutation: valid canonical skills, unique task keys with no seed collisions, acyclic dependencies, required lifecycle coverage (`implementation`, `testing`, `documentation`, `review`, `release`), at least one mutating implementation, exactly one read-only release task that transitively depends on every other planned task, valid retry budgets (1–3), valid write scopes, scopes within operator-authorized write scopes, satisfied configured planning constraints, and verification handoffs (testing tasks transitively depend on every implementation task; review tasks transitively depend on every mutating and testing task). Planning instructions require existing tests, fixtures, and required compilation dependencies to be included in task write scopes when needed; infeasible scope/gate combinations are rejected and scopes are never broadened automatically.
 - Dependency-ready read-only tasks execute in batches of at most two; any ready mutating, `high_impact`, or approval-requiring task runs exclusively so parallel batches never create competing pending approval checkpoints. Batch results synchronize before dependency advancement.
 - Each provider task runs in a fresh context and returns strict JSON matching the skill result contract.
 
@@ -37,6 +37,7 @@ A target repository provides `detent.json` at its root with strict JSON validati
 - `authorized_write_scopes`: required non-empty repository-relative scope list bounding every planned write scope and changed file.
 - `protected_paths`: additional paths protected from agent edits on top of the built-in protected set.
 - `brownfield_paths`: existing paths that trigger optional impact analysis, together with brownfield request wording.
+- `planning_constraints`: optional write-scope couplings with `name`, `when_writing`, and `requires` repository-relative path lists (trailing `/` means a directory). A mutating task whose write scope touches `when_writing` must cover every `requires` path in the same write scope; each required path must be writable within `authorized_write_scopes` and non-protected, and plans are rejected rather than expanded when a constraint is unmet.
 
 The target repository is the current working directory; runtime state lives in its gitignored `var/`. Detent skills are loaded from the Detent checkout (`DETENT_HOME` or executable ancestors), not from the target repository. Configured command executables use the workflow's resolution rules: a relative path containing `/` must remain inside the workspace, a bare name resolves on the cache-isolated workflow PATH, and an absolute path is used as given.
 

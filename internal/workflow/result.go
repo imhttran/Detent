@@ -283,7 +283,7 @@ func (s *session) processReleaseReady(ctx context.Context, task *state.TaskState
 }
 
 func (s *session) processPlan(ctx context.Context, task *state.TaskState, info attemptInfo, resp *provider.Response, result skill.Result) error {
-	err := ValidatePlan(result.Tasks, s.e.policy())
+	err := ValidatePlan(result.Tasks, s.e.policy(), s.e.Target.PlanningConstraints)
 	if err == nil {
 		err = s.checkSeedDependencies(result.Tasks)
 	}
