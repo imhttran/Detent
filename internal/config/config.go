@@ -10,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/imhttran/Detent/internal/workspace"
 )
 
 // FileName is the target-repository configuration file read by Detent.
@@ -26,13 +28,23 @@ type Verification struct {
 	InfrastructurePatterns []string `json:"infrastructure_patterns,omitempty"`
 }
 
+// PlanningConstraint couples write scopes: a mutating task whose write scope
+// touches any WhenWriting path must also cover every Requires path in the same
+// write scope. Paths use write-scope syntax (a trailing "/" is a directory).
+type PlanningConstraint struct {
+	Name        string   `json:"name,omitempty"`
+	WhenWriting []string `json:"when_writing"`
+	Requires    []string `json:"requires"`
+}
+
 // Target describes the repository Detent orchestrates.
 type Target struct {
-	Verification          Verification `json:"verification"`
-	Reports               []string     `json:"reports,omitempty"`
-	AuthorizedWriteScopes []string     `json:"authorized_write_scopes"`
-	ProtectedPaths        []string     `json:"protected_paths,omitempty"`
-	BrownfieldPaths       []string     `json:"brownfield_paths,omitempty"`
+	Verification          Verification         `json:"verification"`
+	Reports               []string             `json:"reports,omitempty"`
+	AuthorizedWriteScopes []string             `json:"authorized_write_scopes"`
+	ProtectedPaths        []string             `json:"protected_paths,omitempty"`
+	BrownfieldPaths       []string             `json:"brownfield_paths,omitempty"`
+	PlanningConstraints   []PlanningConstraint `json:"planning_constraints,omitempty"`
 }
 
 // Path returns the configuration path for a target repository root.
@@ -123,6 +135,9 @@ func validate(t Target) error {
 			return err
 		}
 	}
+	if err := validatePlanningConstraints(t); err != nil {
+		return err
+	}
 	for _, s := range t.ProtectedPaths {
 		if err := validateRelative("protected_paths", s); err != nil {
 			return err
@@ -131,6 +146,42 @@ func validate(t Target) error {
 	for _, s := range t.BrownfieldPaths {
 		if err := validateRelative("brownfield_paths", s); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validatePlanningConstraints(t Target) error {
+	if len(t.PlanningConstraints) == 0 {
+		return nil
+	}
+	policy := workspace.NewPolicy(t.ProtectedPaths, t.AuthorizedWriteScopes)
+	for i, c := range t.PlanningConstraints {
+		prefix := fmt.Sprintf("planning_constraints[%d]", i)
+		if len(c.WhenWriting) == 0 {
+			return fmt.Errorf("%s.when_writing must declare at least one path", prefix)
+		}
+		if len(c.Requires) == 0 {
+			return fmt.Errorf("%s.requires must declare at least one path", prefix)
+		}
+		for _, entry := range c.WhenWriting {
+			if err := validateRelative(prefix+".when_writing", entry); err != nil {
+				return err
+			}
+			if err := policy.ValidateScopeEntry(entry); err != nil {
+				return fmt.Errorf("%s.when_writing: %w", prefix, err)
+			}
+		}
+		for _, entry := range c.Requires {
+			if err := validateRelative(prefix+".requires", entry); err != nil {
+				return err
+			}
+			if err := policy.ValidateScopeEntry(entry); err != nil {
+				return fmt.Errorf("%s.requires: %w", prefix, err)
+			}
+			if !workspace.ScopeAuthorized(entry, t.AuthorizedWriteScopes) {
+				return fmt.Errorf("%s.requires %q is outside authorized_write_scopes", prefix, entry)
+			}
 		}
 	}
 	return nil

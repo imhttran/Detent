@@ -405,7 +405,7 @@ func eventCount(evs []state.Event, typ string) int {
 func TestValidatePlan(t *testing.T) {
 	t.Parallel()
 	valid := standardPlan(2, 2)
-	if err := ValidatePlan(valid, workspace.DefaultPolicy()); err != nil {
+	if err := ValidatePlan(valid, workspace.DefaultPolicy(), nil); err != nil {
 		t.Fatalf("valid plan rejected: %v", err)
 	}
 	cases := []struct {
@@ -426,6 +426,20 @@ func TestValidatePlan(t *testing.T) {
 		}},
 		{"release not ancestor", func(s []state.TaskSpec) []state.TaskSpec {
 			s[3].DependsOn = []string{"docs"}
+			return s
+		}},
+		{"testing missing implementation handoff", func(s []state.TaskSpec) []state.TaskSpec {
+			s[1].DependsOn = []string{}
+			return s
+		}},
+		{"review missing mutating handoff", func(s []state.TaskSpec) []state.TaskSpec {
+			s[3].DependsOn = []string{"tests"}
+			s[4].DependsOn = []string{"review", "docs"}
+			return s
+		}},
+		{"review missing testing handoff", func(s []state.TaskSpec) []state.TaskSpec {
+			s[3].DependsOn = []string{"docs"}
+			s[4].DependsOn = []string{"review", "tests"}
 			return s
 		}},
 		{"two releases", func(s []state.TaskSpec) []state.TaskSpec {
@@ -453,19 +467,94 @@ func TestValidatePlan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			specs := append([]state.TaskSpec{}, valid...)
-			if err := ValidatePlan(tc.mutate(specs), workspace.DefaultPolicy()); err == nil {
+			if err := ValidatePlan(tc.mutate(specs), workspace.DefaultPolicy(), nil); err == nil {
 				t.Fatalf("expected invalid plan")
 			}
 		})
 	}
 	authorized := workspace.NewPolicy(nil, []string{"docs/"})
-	if err := ValidatePlan(valid, authorized); err == nil {
+	if err := ValidatePlan(valid, authorized, nil); err == nil {
 		t.Fatalf("expected plan outside authorized write scopes rejected")
 	}
 	allowed := workspace.NewPolicy(nil, []string{"README.md"})
-	if err := ValidatePlan(valid, allowed); err != nil {
+	if err := ValidatePlan(valid, allowed, nil); err != nil {
 		t.Fatalf("plan within authorized write scopes rejected: %v", err)
 	}
+}
+
+func TestValidatePlanConstraints(t *testing.T) {
+	t.Parallel()
+	constraint := config.PlanningConstraint{Name: "schema changes update fixtures", WhenWriting: []string{"schema/"}, Requires: []string{"fixtures/"}}
+	policy := workspace.NewPolicy(nil, []string{"schema/", "fixtures/", "README.md"})
+
+	valid := standardPlan(2, 2)
+	valid[0].WriteScope = []string{"schema/", "fixtures/"}
+	if err := ValidatePlan(valid, policy, []config.PlanningConstraint{constraint}); err != nil {
+		t.Fatalf("constrained plan rejected: %v", err)
+	}
+
+	infeasible := standardPlan(2, 2)
+	infeasible[0].WriteScope = []string{"schema/"}
+	err := ValidatePlan(infeasible, policy, []config.PlanningConstraint{constraint})
+	if err == nil || !strings.Contains(err.Error(), "fixtures/") || !strings.Contains(err.Error(), "not broadened automatically") {
+		t.Fatalf("expected infeasible scope/gate plan rejected, got %v", err)
+	}
+
+	t.Run("unrelated scope does not trigger", func(t *testing.T) {
+		t.Parallel()
+		other := config.PlanningConstraint{Name: "other", WhenWriting: []string{"other/"}, Requires: []string{"other/fixtures/"}}
+		otherPolicy := workspace.NewPolicy(nil, []string{"schema/", "fixtures/", "README.md", "other/"})
+		if err := ValidatePlan(valid, otherPolicy, []config.PlanningConstraint{other}); err != nil {
+			t.Fatalf("unrelated constraint rejected plan: %v", err)
+		}
+	})
+	t.Run("required file covered by directory", func(t *testing.T) {
+		t.Parallel()
+		fileReq := config.PlanningConstraint{Name: "fixture file", WhenWriting: []string{"schema/"}, Requires: []string{"fixtures/data.json"}}
+		if err := ValidatePlan(valid, policy, []config.PlanningConstraint{fileReq}); err != nil {
+			t.Fatalf("directory scope did not cover required file: %v", err)
+		}
+	})
+	t.Run("specific file does not cover required directory", func(t *testing.T) {
+		t.Parallel()
+		plan := standardPlan(2, 2)
+		plan[0].WriteScope = []string{"schema/", "fixtures/data.json"}
+		err := ValidatePlan(plan, policy, []config.PlanningConstraint{constraint})
+		if err == nil || !strings.Contains(err.Error(), "fixtures/") {
+			t.Fatalf("expected required directory coverage rejection, got %v", err)
+		}
+	})
+	t.Run("required path outside authorized scopes", func(t *testing.T) {
+		t.Parallel()
+		plan := standardPlan(2, 2)
+		plan[0].WriteScope = []string{"schema/"}
+		badPolicy := workspace.NewPolicy(nil, []string{"schema/", "README.md"})
+		err := ValidatePlan(plan, badPolicy, []config.PlanningConstraint{constraint})
+		if err == nil || !strings.Contains(err.Error(), "outside authorized write scopes") {
+			t.Fatalf("expected infeasible authorized scope constraint rejection, got %v", err)
+		}
+	})
+	t.Run("protected required path", func(t *testing.T) {
+		t.Parallel()
+		bad := config.PlanningConstraint{Name: "protected", WhenWriting: []string{"schema/"}, Requires: []string{"Makefile"}}
+		if err := ValidatePlan(valid, policy, []config.PlanningConstraint{bad}); err == nil {
+			t.Fatalf("expected protected required path rejected")
+		}
+	})
+	t.Run("malformed constraints", func(t *testing.T) {
+		t.Parallel()
+		for name, bad := range map[string]config.PlanningConstraint{
+			"empty trigger":  {Requires: []string{"fixtures/"}},
+			"empty requires": {WhenWriting: []string{"schema/"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if err := ValidatePlan(valid, policy, []config.PlanningConstraint{bad}); err == nil {
+					t.Fatalf("expected malformed constraint rejected")
+				}
+			})
+		}
+	})
 }
 
 func TestParseFaultSpec(t *testing.T) {
@@ -518,11 +607,18 @@ func TestBuildPromptTruncationAndContext(t *testing.T) {
 		t.Fatalf("large artifact was not truncated")
 	}
 	planTask := state.TaskState{Spec: state.TaskSpec{Key: "planning", Title: "Plan", Skill: "planning", Objective: "Plan tasks", MaxAttempts: 2}}
-	planPrompt, err := BuildPrompt(PromptOptions{Root: repo, Store: store, State: st, Task: &planTask})
+	planPrompt, err := BuildPrompt(PromptOptions{
+		Root: repo, Store: store, State: st, Task: &planTask,
+		PlanningConstraints: []config.PlanningConstraint{{Name: "schema changes update fixtures", WhenWriting: []string{"schema/"}, Requires: []string{"fixtures/"}}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Planning contract", "release task", "write_scope", "max_attempts"} {
+	for _, want := range []string{
+		"Planning contract", "release task", "write_scope", "max_attempts",
+		"existing tests", "fixtures", "compilation", "Verification handoff",
+		"schema changes update fixtures", "\"schema/\"", "\"fixtures/\"",
+	} {
 		if !strings.Contains(planPrompt, want) {
 			t.Fatalf("planning prompt missing %q", want)
 		}

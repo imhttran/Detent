@@ -198,6 +198,27 @@ func ScopeAuthorized(entry string, authorized []string) bool {
 	return false
 }
 
+// ScopeCovers reports whether a scope entry covers target. Scope entries use
+// the write-scope syntax: a trailing "/" is a directory prefix, otherwise an
+// exact repository-relative path. Target uses the same syntax.
+func ScopeCovers(entry, target string) bool {
+	cleanEntry := path.Clean(entry)
+	cleanTarget := path.Clean(target)
+	if strings.HasSuffix(entry, "/") {
+		return cleanTarget == cleanEntry || strings.HasPrefix(cleanTarget, cleanEntry+"/")
+	}
+	if strings.HasSuffix(target, "/") {
+		return false
+	}
+	return cleanTarget == cleanEntry
+}
+
+// ScopesOverlap reports whether two scope entries overlap: one covers the
+// other.
+func ScopesOverlap(a, b string) bool {
+	return ScopeCovers(a, b) || ScopeCovers(b, a)
+}
+
 // PathAuthorized reports whether a changed repository path is inside the
 // operator-authorized write scopes.
 func (p Policy) PathAuthorized(cleanPath string) bool {

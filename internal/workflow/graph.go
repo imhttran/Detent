@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/imhttran/Detent/internal/config"
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
 	"github.com/imhttran/Detent/internal/workspace"
@@ -96,11 +97,14 @@ func normalizeSpecs(specs []state.TaskSpec) []state.TaskSpec {
 }
 
 // ValidatePlan enforces the planning contract: valid skills/scopes/budgets,
-// acyclic dependencies, required lifecycle coverage, and release as the join
-// of every planned task.
-func ValidatePlan(specs []state.TaskSpec, policy workspace.Policy) error {
+// planning constraints, verification handoffs, acyclic dependencies, required
+// lifecycle coverage, and release as the join of every planned task.
+func ValidatePlan(specs []state.TaskSpec, policy workspace.Policy, constraints []config.PlanningConstraint) error {
 	if len(specs) == 0 {
 		return fmt.Errorf("plan: no tasks")
+	}
+	if err := validatePlanConstraints(constraints, policy); err != nil {
+		return err
 	}
 	byKey := map[string]state.TaskSpec{}
 	for _, s := range specs {
@@ -148,6 +152,11 @@ func ValidatePlan(specs []state.TaskSpec, policy workspace.Policy) error {
 			}
 		} else if len(s.WriteScope) > 0 {
 			return fmt.Errorf("plan: read-only task %q must not declare a write_scope", s.Key)
+		}
+		if s.Mutating {
+			if err := checkTaskPlanningConstraints(s, constraints); err != nil {
+				return err
+			}
 		}
 		byKey[s.Key] = s
 	}
@@ -231,18 +240,7 @@ func ValidatePlan(specs []state.TaskSpec, policy workspace.Policy) error {
 		}
 	}
 	// Every other task must be an ancestor of release.
-	ancestors := map[string]bool{}
-	var walk func(key string)
-	walk = func(key string) {
-		for _, dep := range byKey[key].DependsOn {
-			if seedKeys[dep] || ancestors[dep] {
-				continue
-			}
-			ancestors[dep] = true
-			walk(dep)
-		}
-	}
-	walk(releaseKey)
+	ancestors := transitiveAncestors(byKey, releaseKey)
 	for _, s := range specs {
 		if s.Key == releaseKey {
 			continue
@@ -251,7 +249,127 @@ func ValidatePlan(specs []state.TaskSpec, policy workspace.Policy) error {
 			return fmt.Errorf("plan: release task %q does not depend on task %q", releaseKey, s.Key)
 		}
 	}
+	// Verification handoffs: testing observes every implementation task, and
+	// review observes every mutating and testing task.
+	for _, s := range specs {
+		switch s.Skill {
+		case "testing":
+			anc := transitiveAncestors(byKey, s.Key)
+			for _, impl := range specs {
+				if impl.Skill != "implementation" || impl.Key == s.Key {
+					continue
+				}
+				if !anc[impl.Key] {
+					return fmt.Errorf("plan: testing task %q must transitively depend on implementation task %q for the verification handoff", s.Key, impl.Key)
+				}
+			}
+		case "review":
+			anc := transitiveAncestors(byKey, s.Key)
+			for _, prereq := range specs {
+				if prereq.Key == s.Key || (!prereq.Mutating && prereq.Skill != "testing") {
+					continue
+				}
+				if !anc[prereq.Key] {
+					return fmt.Errorf("plan: review task %q must transitively depend on task %q for the verification handoff", s.Key, prereq.Key)
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func transitiveAncestors(byKey map[string]state.TaskSpec, key string) map[string]bool {
+	ancestors := map[string]bool{}
+	var walk func(string)
+	walk = func(current string) {
+		for _, dep := range byKey[current].DependsOn {
+			if seedKeys[dep] || ancestors[dep] {
+				continue
+			}
+			ancestors[dep] = true
+			walk(dep)
+		}
+	}
+	walk(key)
+	return ancestors
+}
+
+func validatePlanConstraints(constraints []config.PlanningConstraint, policy workspace.Policy) error {
+	for i, c := range constraints {
+		label := constraintLabel(i, c)
+		if len(c.WhenWriting) == 0 {
+			return fmt.Errorf("plan: planning constraint %s has no when_writing paths", label)
+		}
+		if len(c.Requires) == 0 {
+			return fmt.Errorf("plan: planning constraint %s has no requires paths", label)
+		}
+		for _, entry := range c.WhenWriting {
+			if err := policy.ValidateScopeEntry(entry); err != nil {
+				return fmt.Errorf("plan: planning constraint %s: when_writing: %w", label, err)
+			}
+		}
+		for _, entry := range c.Requires {
+			if err := policy.ValidateScopeEntry(entry); err != nil {
+				return fmt.Errorf("plan: planning constraint %s: requires: %w", label, err)
+			}
+			if !workspace.ScopeAuthorized(entry, policy.AuthorizedWriteScopes) {
+				return fmt.Errorf("plan: planning constraint %s requires %q outside authorized write scopes", label, entry)
+			}
+		}
+	}
+	return nil
+}
+
+func checkTaskPlanningConstraints(s state.TaskSpec, constraints []config.PlanningConstraint) error {
+	for i, c := range constraints {
+		touched := false
+		for _, scope := range s.WriteScope {
+			for _, trigger := range c.WhenWriting {
+				if workspace.ScopesOverlap(scope, trigger) {
+					touched = true
+					break
+				}
+			}
+			if touched {
+				break
+			}
+		}
+		if !touched {
+			continue
+		}
+		var missing []string
+		for _, required := range c.Requires {
+			covered := false
+			for _, scope := range s.WriteScope {
+				if workspace.ScopeCovers(scope, required) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				missing = append(missing, required)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("plan: task %q write scope triggers planning constraint %s but omits required path(s) %s in the same write scope; write scopes are not broadened automatically", s.Key, constraintLabel(i, c), quotePaths(missing))
+		}
+	}
+	return nil
+}
+
+func constraintLabel(i int, c config.PlanningConstraint) string {
+	if c.Name != "" {
+		return fmt.Sprintf("#%d %q", i+1, c.Name)
+	}
+	return fmt.Sprintf("#%d", i+1)
+}
+
+func quotePaths(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = strconv.Quote(p)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func ValidateFaultSpec(f state.FaultSpec) error {

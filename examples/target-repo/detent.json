@@ -6,5 +6,12 @@
   },
   "reports": ["reports/verify.txt"],
   "authorized_write_scopes": ["README.md", "notes/"],
-  "protected_paths": ["scripts/"]
+  "protected_paths": ["scripts/"],
+  "planning_constraints": [
+    {
+      "name": "README changes include change notes",
+      "when_writing": ["README.md"],
+      "requires": ["notes/changes.md"]
+    }
+  ]
 }

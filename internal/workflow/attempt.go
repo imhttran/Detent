@@ -128,6 +128,7 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		ReleaseCheck:          releaseCheck,
 		ProtectedPaths:        s.e.policy().ProtectedPaths(),
 		AuthorizedWriteScopes: s.e.Target.AuthorizedWriteScopes,
+		PlanningConstraints:   s.e.Target.PlanningConstraints,
 	})
 	if err != nil {
 		res.fatalErr = err
