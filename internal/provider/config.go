@@ -21,6 +21,8 @@ const (
 	DefaultOllamaBin        = "ollama"
 	DefaultTaskTimeout      = 15 * time.Minute
 	DefaultMaxTurns         = 50
+	DefaultMaxCooldown      = 2 * time.Minute
+	DefaultQuotaCooldown    = 30 * time.Second
 )
 
 // Overrides carries explicit CLI options. Empty strings and nil pointers mean
@@ -63,6 +65,8 @@ type Config struct {
 	OllamaBin        string
 	Timeout          time.Duration
 	MaxTurns         int
+	MaxCooldown      time.Duration
+	QuotaCooldown    time.Duration
 }
 
 // RoleBinding is the provider identity and model bound to an execution role.
@@ -97,6 +101,15 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.MaxTurns <= 0 {
 		c.MaxTurns = DefaultMaxTurns
+	}
+	if c.MaxCooldown <= 0 {
+		c.MaxCooldown = DefaultMaxCooldown
+	}
+	if c.QuotaCooldown <= 0 {
+		c.QuotaCooldown = DefaultQuotaCooldown
+	}
+	if c.QuotaCooldown > c.MaxCooldown {
+		c.QuotaCooldown = c.MaxCooldown
 	}
 	return c
 }
@@ -337,6 +350,8 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 	ollamaBinSetting := resolveSetting("DETENT_OLLAMA_BIN", opts.Overrides.OllamaBin, dotenv, "")
 	timeoutSetting := resolveSetting("DETENT_TASK_TIMEOUT", durationOverride(opts.Overrides.Timeout), dotenv, "")
 	maxTurnsSetting := resolveSetting("DETENT_MAX_TURNS", intOverride(opts.Overrides.MaxTurns), dotenv, "")
+	maxCooldownSetting := resolveSetting("DETENT_MAX_COOLDOWN", "", dotenv, "")
+	quotaCooldownSetting := resolveSetting("DETENT_QUOTA_COOLDOWN", "", dotenv, "")
 	fallbackEnabledOverride := ""
 	if opts.Overrides.FallbackEnabled != nil {
 		fallbackEnabledOverride = strconv.FormatBool(*opts.Overrides.FallbackEnabled)
@@ -352,6 +367,7 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		reviewerProviderSetting, reviewerModelSetting,
 		claudeBinSetting, ollamaBinSetting,
 		timeoutSetting, maxTurnsSetting, fallbackEnabledSetting,
+		maxCooldownSetting, quotaCooldownSetting,
 	} {
 		if setting.source == sourceLegacy {
 			legacyActive = true
@@ -404,6 +420,21 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 			maxTurns = n
 		}
 	}
+	maxCooldown := DefaultMaxCooldown
+	if maxCooldownSetting.value != "" {
+		if d, err := time.ParseDuration(maxCooldownSetting.value); err == nil && d > 0 {
+			maxCooldown = d
+		}
+	}
+	quotaCooldown := DefaultQuotaCooldown
+	if quotaCooldownSetting.value != "" {
+		if d, err := time.ParseDuration(quotaCooldownSetting.value); err == nil && d > 0 {
+			quotaCooldown = d
+		}
+	}
+	if quotaCooldown > maxCooldown {
+		quotaCooldown = maxCooldown
+	}
 
 	cfg := Config{
 		Root:             opts.Root,
@@ -419,6 +450,8 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		OllamaBin:        ollamaBinSetting.value,
 		Timeout:          timeout,
 		MaxTurns:         maxTurns,
+		MaxCooldown:      maxCooldown,
+		QuotaCooldown:    quotaCooldown,
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)

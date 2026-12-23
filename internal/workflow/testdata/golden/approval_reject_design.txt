@@ -7,7 +7,7 @@ engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findin
 engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
 human task=architecture attempt=1 approval/requested origin= {"kind":"design","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
 human task=architecture attempt=1 approval/rejected origin= {"channel":"tty","feedback":"redo the design","kind":"design","revision":1,"subject_hash":"<hex>"}
-engine task=architecture attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"feedback":"redo the design","model":"","provider":"","reason":"approval_rejected"}
+engine task=architecture attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"classification":"approval","feedback":"redo the design","model":"","provider":"","reason":"approval_rejected"}
 engine task=architecture attempt=1 recovery_started/started origin= {"method":"retry","reason":"approval_rejected","recovery_id":"architecture-r1-a2-1"}
 engine task=architecture attempt=2 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
 human task=architecture attempt=2 approval/requested origin= {"kind":"design","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a2/design.md): design complete"}

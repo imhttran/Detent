@@ -120,19 +120,23 @@ func TestClaudeFailureClassification(t *testing.T) {
 		body string
 		kind string
 	}{
-		{"unavailable nonzero", `cat >/dev/null; echo 'Error: rate limit exceeded' >&2; exit 1`, ErrUnavailable},
+		{"unavailable nonzero", `cat >/dev/null; echo 'Error: service unavailable' >&2; exit 1`, ErrUnavailable},
+		{"quota nonzero", `cat >/dev/null; echo 'Error: rate limit exceeded' >&2; exit 1`, ErrQuota},
 		{"policy nonzero", `cat >/dev/null; echo 'permission denied' >&2; exit 1`, ErrPolicy},
 		{"generic nonzero", `cat >/dev/null; echo 'boom' >&2; exit 2`, ErrProvider},
 		{"invalid json", `cat >/dev/null; printf 'not json'; exit 0`, ErrInvalidOutput},
 		{"missing structured output", `cat >/dev/null; printf '%s' '{"type":"result","is_error":false,"result":"","permission_denials":[]}'`, ErrInvalidOutput},
 		{"unknown field", `cat >/dev/null; printf '%s' '{"type":"result","is_error":false,"structured_output":{"status":"COMPLETED","summary":"done","artifacts":[],"findings":[],"open_questions":[],"tasks":[],"extra":true},"permission_denials":[]}'`, ErrInvalidOutput},
 		{"permission denial", `cat >/dev/null; printf '%s' '{"type":"result","is_error":false,"structured_output":{"status":"COMPLETED","summary":"done","artifacts":[],"findings":[],"open_questions":[],"tasks":[]},"permission_denials":[{"tool_name":"Read","tool_input":{"file_path":"/etc/passwd"}}]}'`, ErrPolicy},
-		{"api 429", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"result":"usage limit reached","permission_denials":[]}'`, ErrUnavailable},
+		{"api 429", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"result":"usage limit reached","permission_denials":[]}'`, ErrQuota},
+		{"api 429 string status", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":"429","result":"usage limit reached","permission_denials":[]}'`, ErrQuota},
+		{"api 503", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":503,"result":"service unavailable","permission_denials":[]}'`, ErrUnavailable},
 		{"api 401", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":401,"result":"unauthorized","permission_denials":[]}'`, ErrPolicy},
+		{"policy beats quota text", `cat >/dev/null; echo 'permission denied while rate limit 429 exceeded' >&2; exit 1`, ErrPolicy},
 		{"nonzero envelope permission denial", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":403,"result":"forbidden","permission_denials":[{"tool_name":"Read","tool_input":{"file_path":"/etc/passwd"}}]}'; exit 1`, ErrPolicy},
-		{"nonzero envelope api 429", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"result":"usage limit reached","permission_denials":[]}'; exit 1`, ErrUnavailable},
+		{"nonzero envelope api 429", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"result":"usage limit reached","permission_denials":[]}'; exit 1`, ErrQuota},
 		{"nonzero envelope ignores duration substring", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"result":"ok","duration_ms":429,"permission_denials":[]}'; echo boom >&2; exit 1`, ErrProvider},
-		{"nonzero envelope uses result text only", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":null,"result":"usage limit reached","permission_denials":[]}'; exit 1`, ErrUnavailable},
+		{"nonzero envelope uses result text only", `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":null,"result":"usage limit reached","permission_denials":[]}'; exit 1`, ErrQuota},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,13 +154,140 @@ func TestClaudeFailureClassification(t *testing.T) {
 			if perr.Kind != tc.kind {
 				t.Fatalf("kind = %q, want %q (%v)", perr.Kind, tc.kind, perr)
 			}
-			if tc.kind == ErrUnavailable && !perr.FallbackEligible() {
-				t.Fatalf("unavailable should be fallback eligible")
+			if (tc.kind == ErrUnavailable || tc.kind == ErrQuota) && !perr.FallbackEligible() {
+				t.Fatalf("unavailable/quota should be fallback eligible")
 			}
 			if tc.kind == ErrInvalidOutput && perr.FallbackEligible() {
 				t.Fatalf("invalid output must not be fallback eligible")
 			}
 		})
+	}
+}
+
+func TestClaudeQuotaRetryHints(t *testing.T) {
+	reset := time.Date(2026, 12, 22, 15, 4, 5, 0, time.UTC)
+	epoch := time.Unix(1766510000, 0).UTC()
+	cases := []struct {
+		name           string
+		body           string
+		kind           string
+		retryAfter     time.Duration
+		resetAt        time.Time
+		sourceContains string
+	}{
+		{
+			name:           "structured retry_after seconds",
+			body:           `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"retry_after":12,"result":"usage limit reached","permission_denials":[]}'`,
+			kind:           ErrQuota,
+			retryAfter:     12 * time.Second,
+			sourceContains: "retry_after",
+		},
+		{
+			name:           "structured retry_after_ms",
+			body:           `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"retry_after_ms":1500,"result":"usage limit reached","permission_denials":[]}'`,
+			kind:           ErrQuota,
+			retryAfter:     1500 * time.Millisecond,
+			sourceContains: "retry_after_ms",
+		},
+		{
+			name:           "result text resets at",
+			body:           `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"result":"usage limit reached; resets at 2026-12-22T15:04:05Z","permission_denials":[]}'`,
+			kind:           ErrQuota,
+			resetAt:        reset,
+			sourceContains: "reset_at",
+		},
+		{
+			name:           "claude usage limit epoch",
+			body:           `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1766510000","permission_denials":[]}'`,
+			kind:           ErrQuota,
+			resetAt:        epoch,
+			sourceContains: "reset_epoch",
+		},
+		{
+			name:           "stderr retry-after header",
+			body:           `cat >/dev/null; echo 'Error: too many requests' >&2; echo 'Retry-After: 45' >&2; exit 1`,
+			kind:           ErrQuota,
+			retryAfter:     45 * time.Second,
+			sourceContains: "retry_after",
+		},
+		{
+			name:           "try again in text",
+			body:           `cat >/dev/null; printf '%s' '{"type":"result","is_error":true,"api_error_status":429,"result":"rate limit exceeded; please try again in 2 minutes","permission_denials":[]}'`,
+			kind:           ErrQuota,
+			retryAfter:     2 * time.Minute,
+			sourceContains: "retry_after_text",
+		},
+		{
+			name:           "transient 503 retry-after",
+			body:           `cat >/dev/null; echo 'service unavailable' >&2; echo 'Retry-After: 20' >&2; exit 1`,
+			kind:           ErrUnavailable,
+			retryAfter:     20 * time.Second,
+			sourceContains: "retry_after",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := makeFakeCLI(t, tc.body)
+			cfg := testConfig(t, bin)
+			_, err := (&Claude{Config: cfg}).RunTask(context.Background(), Request{
+				TaskKey: "requirements", Skill: "requirements", Prompt: "x",
+				WorkspaceDir: t.TempDir(), WorkRoot: t.TempDir(), Attempt: 1, Revision: 1,
+			})
+			var perr *Error
+			if !errors.As(err, &perr) {
+				t.Fatalf("expected provider error, got %v", err)
+			}
+			if perr.Kind != tc.kind {
+				t.Fatalf("kind = %q, want %q (%v)", perr.Kind, tc.kind, perr)
+			}
+			if perr.RetryAfter != tc.retryAfter {
+				t.Fatalf("retry after = %v, want %v", perr.RetryAfter, tc.retryAfter)
+			}
+			if !perr.ResetAt.Equal(tc.resetAt) {
+				t.Fatalf("reset at = %v, want %v", perr.ResetAt, tc.resetAt)
+			}
+			if !strings.Contains(perr.RetryAfterSource, tc.sourceContains) {
+				t.Fatalf("retry source = %q, want substring %q", perr.RetryAfterSource, tc.sourceContains)
+			}
+		})
+	}
+}
+
+func TestClaudeNonErrorProseIsNotClassified(t *testing.T) {
+	bin := makeFakeCLI(t, `cat >/dev/null
+printf '%s' '{"type":"result","is_error":false,"structured_output":{"status":"COMPLETED","summary":"Discussed 429 quota rate limit without error","artifacts":[],"findings":[],"open_questions":[],"tasks":[]},"permission_denials":[]}'`)
+	cfg := testConfig(t, bin)
+	resp, err := (&Claude{Config: cfg}).RunTask(context.Background(), Request{
+		TaskKey: "requirements", Skill: "requirements", Prompt: "x",
+		WorkspaceDir: t.TempDir(), WorkRoot: t.TempDir(), Attempt: 1, Revision: 1,
+	})
+	if err != nil {
+		t.Fatalf("successful result prose was classified as provider failure: %v", err)
+	}
+	if !strings.Contains(resp.Result.Summary, "429 quota") {
+		t.Fatalf("summary = %q", resp.Result.Summary)
+	}
+}
+
+func TestErrorCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if got := (*Error)(nil).Cooldown(now); got != 0 {
+		t.Fatalf("nil cooldown = %v", got)
+	}
+	e := &Error{Kind: ErrQuota, RetryAfter: 10 * time.Second}
+	if got := e.Cooldown(now); got != 10*time.Second {
+		t.Fatalf("retry-after cooldown = %v", got)
+	}
+	e.ResetAt = now.Add(20 * time.Second)
+	if got := e.Cooldown(now); got != 20*time.Second {
+		t.Fatalf("reset cooldown = %v", got)
+	}
+	e.ResetAt = now.Add(-time.Second)
+	if got := e.Cooldown(now); got != 10*time.Second {
+		t.Fatalf("expired reset cooldown = %v", got)
+	}
+	if !e.FallbackEligible() || (&Error{Kind: ErrProvider}).FallbackEligible() {
+		t.Fatalf("fallback eligibility mismatch")
 	}
 }
 
@@ -242,6 +373,9 @@ func TestMockProvider(t *testing.T) {
 	      {"result":{"status":"COMPLETED","summary":"mock done","artifacts":[{"name":"req.md","content":"requirements"}],"findings":[],"open_questions":[],"tasks":[]},
 	       "writes":{"notes.txt":"written by mock"}},
 	      {"error":"timeout","message":"simulated timeout"}
+	    ],
+	    "tests": [
+	      {"error":"quota","message":"quota limited","retry_after":"12s","reset_at":"2026-12-22T15:04:05Z"}
 	    ]
 	  },
 	  "skills": {
@@ -275,6 +409,11 @@ func TestMockProvider(t *testing.T) {
 	if !errors.As(err, &perr) || perr.Kind != ErrTimeout {
 		t.Fatalf("expected timeout entry, got %v", err)
 	}
+	_, err = m.RunTask(context.Background(), Request{TaskKey: "tests", Skill: "testing", WorkspaceDir: ws, Attempt: 1})
+	var quotaErr *Error
+	if !errors.As(err, &quotaErr) || quotaErr.Kind != ErrQuota || quotaErr.RetryAfter != 12*time.Second || quotaErr.ResetAt.IsZero() {
+		t.Fatalf("expected quota entry with retry hints, got %v", err)
+	}
 	resp, err = m.RunTask(context.Background(), Request{TaskKey: "architecture", Skill: "architecture", WorkspaceDir: ws, Attempt: 1})
 	if err != nil || resp.Result.Summary != "arch" {
 		t.Fatalf("skill fallback failed: %v %+v", err, resp)
@@ -298,6 +437,13 @@ func TestMockProvider(t *testing.T) {
 	}
 	if _, err := LoadMockScript(badErr); err == nil {
 		t.Fatalf("expected unknown mock error rejection")
+	}
+	badHint := filepath.Join(t.TempDir(), "badhint.json")
+	if err := os.WriteFile(badHint, []byte(`{"tasks":{"x":[{"error":"quota","retry_after":"soon"}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadMockScript(badHint); err == nil {
+		t.Fatalf("expected invalid mock retry_after rejection")
 	}
 	if _, err := LoadMockScript(filepath.Join(t.TempDir(), "missing.json")); err == nil {
 		t.Fatalf("expected missing script error")

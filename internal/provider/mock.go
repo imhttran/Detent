@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
@@ -16,11 +18,13 @@ import (
 )
 
 type MockEntry struct {
-	Result  *skill.Result     `json:"result,omitempty"`
-	Writes  map[string]string `json:"writes,omitempty"`
-	Deletes []string          `json:"deletes,omitempty"`
-	Error   string            `json:"error,omitempty"`
-	Message string            `json:"message,omitempty"`
+	Result     *skill.Result     `json:"result,omitempty"`
+	Writes     map[string]string `json:"writes,omitempty"`
+	Deletes    []string          `json:"deletes,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Message    string            `json:"message,omitempty"`
+	RetryAfter string            `json:"retry_after,omitempty"`
+	ResetAt    string            `json:"reset_at,omitempty"`
 }
 
 type MockScript struct {
@@ -71,9 +75,24 @@ func LoadMockScript(path string) (*MockScript, error) {
 
 func validateEntries(entries []MockEntry) error {
 	for i, e := range entries {
+		if e.RetryAfter != "" || e.ResetAt != "" {
+			if e.Error == "" {
+				return fmt.Errorf("entry %d: retry_after/reset_at require an error", i)
+			}
+			if e.RetryAfter != "" {
+				if _, err := parseMockDelay(e.RetryAfter); err != nil {
+					return fmt.Errorf("entry %d: invalid retry_after: %w", i, err)
+				}
+			}
+			if e.ResetAt != "" {
+				if _, err := time.Parse(time.RFC3339Nano, e.ResetAt); err != nil {
+					return fmt.Errorf("entry %d: invalid reset_at: %w", i, err)
+				}
+			}
+		}
 		if e.Error != "" {
 			switch e.Error {
-			case ErrTimeout, ErrUnavailable, ErrPolicy, ErrInvalidOutput, ErrProvider:
+			case ErrTimeout, ErrUnavailable, ErrQuota, ErrPolicy, ErrInvalidOutput, ErrProvider:
 			default:
 				return fmt.Errorf("entry %d: unknown error kind %q", i, e.Error)
 			}
@@ -94,6 +113,18 @@ func validateEntries(entries []MockEntry) error {
 		}
 	}
 	return nil
+}
+
+func parseMockDelay(raw string) (time.Duration, error) {
+	s := strings.TrimSpace(raw)
+	if d, err := time.ParseDuration(s); err == nil && d > 0 {
+		return d, nil
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f <= 0 {
+		return 0, fmt.Errorf("want a positive duration like 30s or seconds, got %q", raw)
+	}
+	return time.Duration(f * float64(time.Second)), nil
 }
 
 func validateMockPath(p string) error {
@@ -143,7 +174,20 @@ func (m *Mock) RunTask(ctx context.Context, req Request) (Response, error) {
 		if msg == "" {
 			msg = "mock injected provider error " + entry.Error
 		}
-		return resp, &Error{Kind: entry.Error, Message: msg}
+		perr := &Error{Kind: entry.Error, Message: msg}
+		if entry.RetryAfter != "" {
+			if d, err := parseMockDelay(entry.RetryAfter); err == nil {
+				perr.RetryAfter = d
+				perr.RetryAfterSource = "mock"
+			}
+		}
+		if entry.ResetAt != "" {
+			if t, err := time.Parse(time.RFC3339Nano, entry.ResetAt); err == nil {
+				perr.ResetAt = t.UTC()
+				perr.RetryAfterSource = "mock"
+			}
+		}
+		return resp, perr
 	}
 	if req.WorkspaceDir == "" {
 		return resp, &Error{Kind: ErrProvider, Message: "mock: workspace directory is required"}

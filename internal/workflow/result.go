@@ -203,6 +203,7 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 		return s.policyViolation(ctx, task, info, violations)
 	}
 	if res.perr != nil {
+		info.providerErr = res.perr
 		return s.handleFailure(ctx, task, info, res.perr.Kind, res.perr.Message, info.origin)
 	}
 	if res.resp == nil {
@@ -633,11 +634,13 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 		task.Feedback = task.Feedback[len(task.Feedback)-6:]
 	}
 	switch kind {
-	case provider.ErrTimeout, provider.ErrUnavailable:
-		// Eligible provider failures may fall back after primary attempts are exhausted.
+	case provider.ErrTimeout, provider.ErrUnavailable, provider.ErrQuota:
+		// Eligible provider failures may cool down and fall back.
 	default:
 		task.NonFallbackable = true
 	}
+	now := s.now()
+	cooldown := s.applyProviderCooldown(info, kind, now)
 	if kind == "policy" {
 		detail := map[string]any{
 			"reason": feedback, "provider": info.provider, "model": info.model,
@@ -648,47 +651,62 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, "policy", origin, detail)
 		return s.failWorkflow("provider policy failure in task " + task.Spec.Key + ": " + feedback)
 	}
+	if cooldown.applied {
+		s.emitCooldown(task.Spec.Key, info, kind, cooldown, origin)
+	}
 	terminal := func() error {
 		task.Status = state.TaskFailed
 		task.LastError = feedback
 		detail := map[string]any{
 			"reason": feedback, "provider": info.provider, "model": info.model,
 		}
+		cooldown.addTo(detail, kind)
 		addReviewDetail(task, info, detail)
 		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskFailed, kind, origin, detail)
 		return s.failWorkflow(fmt.Sprintf("task %s failed after %d attempt(s): %s", task.Spec.Key, task.Attempts, kind))
+	}
+	eligible := provider.FallbackEligibleKind(kind) && task.Spec.Skill != "review"
+	canFallback := eligible && !task.NonFallbackable && !task.FallbackUsed && s.st.FallbackEnabled
+	scheduleFallback := func(timing string) error {
+		task.FallbackUsed = true
+		next := task.Attempts + 1
+		fromProvider, fromModel := s.e.attemptIdentity(s.st, provider.ProfilePrimary)
+		toProvider, toModel := s.e.attemptIdentity(s.st, provider.ProfileFallback)
+		detail := map[string]any{
+			"from": "primary", "to": "fallback",
+			"from_provider": fromProvider, "from_model": fromModel,
+			"provider": toProvider, "model": toModel,
+			"to_provider": toProvider, "to_model": toModel,
+			"reason": kind, "attempt_next": next,
+			"timing": timing,
+		}
+		cooldown.addTo(detail, kind)
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventFallback, "scheduled", origin, detail)
+		s.startRecovery(task, "fallback", kind)
+		task.Status = state.TaskPending
+		task.LastError = ""
+		return s.save()
 	}
 	if task.FallbackUsed && task.Attempts > task.Spec.MaxAttempts {
 		return terminal()
 	}
 	if task.Attempts >= task.Spec.MaxAttempts {
-		eligible := (kind == provider.ErrTimeout || kind == provider.ErrUnavailable) && task.Spec.Skill != "review"
-		if eligible && !task.NonFallbackable && !task.FallbackUsed && s.st.FallbackEnabled {
-			task.FallbackUsed = true
-			next := task.Attempts + 1
-			fromProvider, fromModel := s.e.attemptIdentity(s.st, provider.ProfilePrimary)
-			toProvider, toModel := s.e.attemptIdentity(s.st, provider.ProfileFallback)
-			s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventFallback, "scheduled", origin, map[string]any{
-				"from": "primary", "to": "fallback",
-				"from_provider": fromProvider, "from_model": fromModel,
-				"provider": toProvider, "model": toModel,
-				"to_provider": toProvider, "to_model": toModel,
-				"reason": kind, "attempt_next": next,
-			})
-			s.startRecovery(task, "fallback", kind)
-			task.Status = state.TaskPending
-			task.LastError = ""
-			return s.save()
+		if canFallback {
+			return scheduleFallback("primary_exhausted")
 		}
 		return terminal()
 	}
 	if task.FallbackUsed {
 		return terminal()
 	}
+	if cooldown.capped && canFallback {
+		return scheduleFallback("cooldown_exceeded")
+	}
 	detail := map[string]any{
 		"reason": kind, "attempt_next": task.Attempts + 1, "feedback": feedback,
 		"provider": info.provider, "model": info.model,
 	}
+	cooldown.addTo(detail, kind)
 	addReviewDetail(task, info, detail)
 	s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventRetry, "scheduled", origin, detail)
 	s.startRecovery(task, "retry", kind)

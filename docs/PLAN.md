@@ -30,6 +30,10 @@ Added an optional reviewer provider/model binding (`DETENT_REVIEWER_PROVIDER`/`D
 
 Added owned per-workflow source baseline snapshots (`var/workflows/<id>/baseline.json`) with a canonical identity (the existing `source_fingerprint`), workspace baseline commit, and path manifest. New state records use schema version 2 and require the baseline record; legacy version 1 records retain strict whole-tree fingerprint checks. Concurrent workflows keep isolated workspaces and per-workflow locks. Mutating verification allows unrelated source divergence outside the workflow's changed paths and protected paths (recording `source_diverged`), while overlapping or protected changes fail closed. `apply` allows unrelated source changes when the patch applies cleanly, rejects overlapping or protected changes and stale patches with a fresh-workflow/review requirement, and uses non-blocking per-path locks under `var/locks/paths` instead of a repository-wide lock. Deterministic tests cover simultaneous workflows, concurrent and sequential conflicting applies, unrelated documentation edits during tasks and before apply, legacy compatibility, and fail-closed missing/corrupt/ownership-mismatched baseline records.
 
+## 1e. Quota-aware provider fallback (issue #4)
+
+Classified provider failures into quota (429/rate-limit/usage-limit), availability (transient 5xx/network/timeout), and task failures, and parsed structured `retry_after`/`resets_at` fields plus common error-text/header retry/reset hints (including Claude usage-limit epoch messages) without classifying successful model prose. Quota/availability errors produce a bounded per-profile cooldown (`DETENT_MAX_COOLDOWN`, default `2m`; `DETENT_QUOTA_COOLDOWN`, default `30s` for unhinted quota errors, clamped to the maximum), persisted in workflow state and shared across concurrent tasks; cooldown expiry returns dispatch to the profile, while a reset beyond the bound triggers eligible configured fallback early without increasing attempt budgets. Audit events (`provider_cooldown`, `retry`, `fallback`, `task_failed`) record classification and cooldown metadata; golden traces were deliberately regenerated for the new classification/timing event fields. Deterministic tests cover 429s, transient 5xx, retry-after/reset parsing, cooldown expiry, capped fallback, concurrent dispatch, both providers unavailable, task-failure classification, and mock retry hints.
+
 ## 2. Current verification gates
 
 - `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass for tests, race detection, and coverage, and build verification.
@@ -46,7 +50,6 @@ The following enhancements are explicitly deferred and are **not implemented** i
 | Item                                                 | Status   | Scope summary                                                                                                                      |
 | ---------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Configurable approval policies                       | Deferred | Operator-defined rules for which checkpoint kinds or risk classes require human approval beyond the current mandatory checkpoints. |
-| Quota-aware provider fallback                        | Deferred | Use provider quota/availability signals to choose eligible fallback timing without weakening retry or approval budgets.            |
 | Selective replanning                                 | Deferred | Replan only affected tasks rather than rerunning the entire task graph after upstream changes or review changes.                   |
 | GitHub Issues and pull request integration           | Deferred | Optional issue/PR creation and updates; must not bypass human approval or apply boundaries.                                        |
 | Improved one-shot execution                          | Deferred | Refine provider one-shot prompt/result handling and diagnostics without adding a custom agent loop.                                |
@@ -73,6 +76,5 @@ Post-migration review backlog:
 - Remove Java-specific sandbox allowances and let targets declare toolchain environment; Go module and user-directory toolchains are not provisionable today.
 - Reconsider the built-in `scripts/` and `config/` protections for targets that keep source there.
 - Deliver `CONTRACT.md` rules to agents, or drop the claim that they apply.
-- Recognize current Claude quota messages from captured output, and classify provider errors without matching model prose.
 - Reject duplicate or wrong-case `detent.json` keys; validate workflow ids for `status`, `resume`, and `apply`.
 - Embed skills in the binary and remove the legacy `ORCHESTRATOR_*` names.
