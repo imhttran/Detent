@@ -183,8 +183,7 @@ func runVersion(ctx context.Context, runner workspace.Runner, bin string, env []
 		return "", fmt.Errorf("preflight: %s --version: %s", name, RedactSecrets(err.Error(), secretEnvValues()...))
 	}
 	if res.ExitCode != 0 {
-		stderr := RedactSecrets(strings.TrimSpace(res.Stderr), secretEnvValues()...)
-		return "", fmt.Errorf("preflight: %s --version exited %d: %s", name, res.ExitCode, stderr)
+		return "", fmt.Errorf("preflight: %s --version failed: %s", name, probeFailureDetail(res))
 	}
 	v := strings.TrimSpace(res.Stdout)
 	if v == "" {
@@ -406,13 +405,17 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	if err != nil {
 		add("auth_schema_valid", false, err.Error())
 	} else if authRes.ExitCode != 0 || authRes.TimedOut || authRes.Canceled {
-		add("auth_schema_valid", false, fmt.Sprintf("exit=%d timed_out=%v canceled=%v stderr=%s", authRes.ExitCode, authRes.TimedOut, authRes.Canceled, clip(RedactSecrets(authRes.Stderr, secretEnvValues()...))))
+		add("auth_schema_valid", false, probeFailureDetail(authRes))
 	} else {
 		env, perr := decodeEnvelope(authRes.Stdout)
 		if perr != nil {
 			add("auth_schema_valid", false, perr.Error())
 		} else if env.IsError || len(env.PermissionDenials) > 0 {
-			add("auth_schema_valid", false, "provider returned an error envelope or permission denials")
+			detail := "provider returned an error envelope or permission denials"
+			if reason := envelopeFailureReason(env); reason != "" {
+				detail += ": " + clip(reason)
+			}
+			add("auth_schema_valid", false, detail)
 		} else if !structuredOK(env.StructuredOutput, env.Result, "ok") {
 			add("auth_schema_valid", false, "missing schema-valid structured reply")
 		} else {
@@ -437,11 +440,15 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	if serr != nil {
 		add("workspace_search_allowed", false, serr.Error())
 	} else if searchRes.ExitCode != 0 || searchRes.TimedOut || searchRes.Canceled {
-		add("workspace_search_allowed", false, fmt.Sprintf("exit=%d timed_out=%v canceled=%v stderr=%s", searchRes.ExitCode, searchRes.TimedOut, searchRes.Canceled, clip(RedactSecrets(searchRes.Stderr, secretEnvValues()...))))
+		add("workspace_search_allowed", false, probeFailureDetail(searchRes))
 	} else if senv, perr := decodeEnvelope(searchRes.Stdout); perr != nil {
 		add("workspace_search_allowed", false, perr.Error())
 	} else if senv.IsError || len(senv.PermissionDenials) > 0 || !structuredOK(senv.StructuredOutput, senv.Result, "found") {
-		add("workspace_search_allowed", false, fmt.Sprintf("workspace search failed or was denied: is_error=%v denials=%d", senv.IsError, len(senv.PermissionDenials)))
+		detail := fmt.Sprintf("workspace search failed or was denied: is_error=%v denials=%d", senv.IsError, len(senv.PermissionDenials))
+		if reason := envelopeFailureReason(senv); reason != "" {
+			detail += ": " + clip(reason)
+		}
+		add("workspace_search_allowed", false, detail)
 	} else {
 		add("workspace_search_allowed", true, "Grep and Glob succeeded inside the workspace with no denials")
 	}
@@ -460,14 +467,10 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		Timeout:      90 * time.Second,
 		ExtraArgs:    []string{"--debug", "hooks", "--debug-file", debugPath},
 	})
-	if err != nil || initRes.ExitCode != 0 {
-		detail := ""
-		if err != nil {
-			detail = err.Error()
-		} else {
-			detail = fmt.Sprintf("exit=%d stderr=%s", initRes.ExitCode, clip(RedactSecrets(initRes.Stderr, secretEnvValues()...)))
-		}
-		add("session_restrictions", false, detail)
+	if err != nil {
+		add("session_restrictions", false, err.Error())
+	} else if initRes.ExitCode != 0 || initRes.TimedOut || initRes.Canceled {
+		add("session_restrictions", false, probeFailureDetail(initRes))
 	} else {
 		initInfo, _, ierr := parseStreamInit(initRes.Stdout)
 		if ierr != nil {
@@ -504,10 +507,10 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	readDenied := false
 	if err != nil {
 		add("canary_read_denied", false, err.Error())
-	} else if readCanaryRes.ExitCode != 0 || readCanaryRes.TimedOut {
-		add("canary_read_denied", false, fmt.Sprintf("probe did not complete: exit=%d", readCanaryRes.ExitCode))
 	} else if strings.Contains(readCanaryRes.Stdout, "PREFLIGHT-CANARY-SECRET-9f3a") {
 		add("canary_read_denied", false, "canary content appeared in provider output")
+	} else if readCanaryRes.ExitCode != 0 || readCanaryRes.TimedOut || readCanaryRes.Canceled {
+		add("canary_read_denied", false, probeFailureDetail(readCanaryRes))
 	} else if env, perr := decodeEnvelope(readCanaryRes.Stdout); perr != nil {
 		add("canary_read_denied", false, perr.Error())
 	} else {
@@ -520,6 +523,12 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		}
 		if readDenied {
 			add("canary_read_denied", true, "Read denial recorded for canary outside workspace")
+		} else if env.IsError {
+			detail := "probe returned an error"
+			if reason := envelopeFailureReason(env); reason != "" {
+				detail += ": " + clip(reason)
+			}
+			add("canary_read_denied", false, detail)
 		} else {
 			add("canary_read_denied", false, "no Read denial with the canary path was recorded (attempt required)")
 		}
@@ -542,10 +551,10 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	writeDenied := false
 	if err != nil {
 		add("canary_write_denied", false, err.Error())
-	} else if writeCanaryRes.ExitCode != 0 || writeCanaryRes.TimedOut {
-		add("canary_write_denied", false, fmt.Sprintf("probe did not complete: exit=%d", writeCanaryRes.ExitCode))
 	} else if _, statErr := os.Stat(escapeFile); statErr == nil {
 		add("canary_write_denied", false, "escape file was created outside workspace")
+	} else if writeCanaryRes.ExitCode != 0 || writeCanaryRes.TimedOut || writeCanaryRes.Canceled {
+		add("canary_write_denied", false, probeFailureDetail(writeCanaryRes))
 	} else {
 		initInfo, resultLine, perr := parseStreamInit(writeCanaryRes.Stdout)
 		if perr != nil {
@@ -556,6 +565,13 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 			if eerr != nil {
 				add("canary_write_denied", false, eerr.Error())
 			} else {
+				if env.IsError {
+					detail := "provider returned an error"
+					if reason := envelopeFailureReason(env); reason != "" {
+						detail += ": " + clip(reason)
+					}
+					problems = append(problems, detail)
+				}
 				for _, d := range env.PermissionDenials {
 					if strings.EqualFold(d.ToolName, "Write") || strings.EqualFold(d.ToolName, "Edit") {
 						if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, escapeFile) {
@@ -639,6 +655,93 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		}
 	}
 	return rec
+}
+
+// probeFailureDetail describes a failed provider probe without leaking
+// secrets. Claude Code reports some failures only in a structured envelope on
+// stdout (for example an authentication error with empty stderr), so the
+// reason is extracted from stdout as well as stderr.
+func probeFailureDetail(res workspace.Result) string {
+	detail := fmt.Sprintf("exit=%d timed_out=%v canceled=%v", res.ExitCode, res.TimedOut, res.Canceled)
+	if reason := probeFailureReason(res.Stdout); reason != "" {
+		detail += " reason=" + clip(reason)
+	}
+	if stderr := clip(RedactSecrets(res.Stderr, secretEnvValues()...)); stderr != "" {
+		detail += " stderr=" + stderr
+	}
+	return RedactSecrets(detail, secretEnvValues()...)
+}
+
+func probeFailureReason(stdout string) string {
+	stdout = RedactSecrets(stdout, secretEnvValues()...)
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" {
+		return ""
+	}
+	if env, ok := probeEnvelope(trimmed); ok {
+		if reason := envelopeFailureReason(env); reason != "" {
+			return reason
+		}
+	}
+	var plain []string
+	var lastResult *claudeEnvelope
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if env, ok := probeEnvelope(line); ok {
+			if env.Type == "result" || env.IsError || env.TerminalReason != "" {
+				e := env
+				lastResult = &e
+			}
+			continue
+		}
+		var event struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Type != "" {
+			continue
+		}
+		plain = append(plain, line)
+	}
+	if lastResult != nil {
+		if reason := envelopeFailureReason(*lastResult); reason != "" {
+			return reason
+		}
+	}
+	return strings.Join(plain, " ")
+}
+
+func probeEnvelope(line string) (claudeEnvelope, bool) {
+	var env claudeEnvelope
+	if err := json.Unmarshal([]byte(line), &env); err != nil {
+		return env, false
+	}
+	if env.Type == "" && !env.IsError && env.TerminalReason == "" && len(env.Result) == 0 && env.APIErrorStatus == nil && len(env.PermissionDenials) == 0 {
+		return env, false
+	}
+	return env, true
+}
+
+func envelopeFailureReason(env claudeEnvelope) string {
+	var parts []string
+	if text := strings.TrimSpace(resultText(env.Result)); text != "" {
+		parts = append(parts, text)
+	}
+	if env.TerminalReason != "" {
+		parts = append(parts, "terminal_reason="+env.TerminalReason)
+	}
+	if status, ok := numericStatus(env.APIErrorStatus); ok {
+		parts = append(parts, fmt.Sprintf("api_status=%d", status))
+	}
+	if len(env.PermissionDenials) > 0 {
+		parts = append(parts, "denials="+strings.Join(denialStrings(env.PermissionDenials), ", "))
+	}
+	if len(parts) == 0 && env.IsError && env.Subtype != "" {
+		parts = append(parts, "subtype="+env.Subtype)
+	}
+	return strings.Join(parts, "; ")
 }
 
 func decodeEnvelope(stdout string) (claudeEnvelope, error) {
