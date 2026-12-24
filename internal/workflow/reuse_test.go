@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/skill"
@@ -200,6 +202,26 @@ func TestReuseNeedsValidApproval(t *testing.T) {
 		got, err := s.reusableIn([]state.TaskSpec{spec})
 		if err != nil || len(got) != tc.want {
 			t.Fatalf("%s: reused %d (err %v), want %d", name, len(got), err, tc.want)
+		}
+	}
+}
+
+// The output contract forbids unknown fields, so it must list affected_tasks
+// for reviews and only for reviews.
+func TestOutputContractListsAffectedTasks(t *testing.T) {
+	t.Parallel()
+	repo := setupRepo(t)
+	store := state.NewStore(t.TempDir(), "wf-prompt")
+	st := state.NewState("wf-prompt", "request", "mock", state.OriginMock, time.Unix(0, 0))
+	for _, name := range []string{"review", "testing"} {
+		task := state.TaskState{Spec: state.TaskSpec{Key: name, Skill: name, Objective: "check"}}
+		prompt, err := BuildPrompt(PromptOptions{Root: repo, Store: store, State: st, Task: &task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, contract, _ := strings.Cut(prompt, "## Output contract")
+		if strings.Contains(contract, "affected_tasks") != (name == "review") {
+			t.Fatalf("%s contract:\n%s", name, contract)
 		}
 	}
 }
