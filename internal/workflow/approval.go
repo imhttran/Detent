@@ -33,10 +33,10 @@ type DecisionRequest struct {
 	Token       string
 }
 
-func newApprovalToken() (string, error) {
+func newOperatorToken() (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("workflow: generate approval token: %w", err)
+		return "", fmt.Errorf("workflow: generate operator token: %w", err)
 	}
 	return hex.EncodeToString(buf), nil
 }

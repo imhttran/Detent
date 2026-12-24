@@ -41,6 +41,27 @@ func (f *faultList) Set(v string) error {
 	return nil
 }
 
+type answerList []workflow.ClarificationAnswer
+
+func (a *answerList) String() string {
+	parts := make([]string, 0, len(*a))
+	for _, answer := range *a {
+		parts = append(parts, answer.QuestionID+"="+answer.Answer)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (a *answerList) Set(v string) error {
+	id, text, ok := strings.Cut(v, "=")
+	id = strings.TrimSpace(id)
+	text = strings.TrimSpace(text)
+	if !ok || id == "" || text == "" {
+		return fmt.Errorf("answer must be <question-id>=<answer>")
+	}
+	*a = append(*a, workflow.ClarificationAnswer{QuestionID: id, Answer: text})
+	return nil
+}
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -68,6 +89,8 @@ func run(args []string) int {
 		return cmdDecision(rest, state.DecisionApproved)
 	case "reject":
 		return cmdDecision(rest, state.DecisionRejected)
+	case "answer":
+		return cmdAnswer(rest)
 	case "apply":
 		return cmdApply(rest)
 	case "list":
@@ -98,6 +121,7 @@ Commands:
   publish <workflow-id|name> Retry a failed result comment for a completed or failed workflow (runs no tasks)
   approve <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
   reject <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
+  answer <workflow-id|name> --revision <n> --task <key> --round <n> --token <token> --answer <question-id>=<answer>...
   apply <workflow-id|name>  Apply the approved workspace diff to the repository (never commits)
   status <workflow-id|name> Print persisted workflow state as JSON
   metrics                   Print event-derived reliability metrics as JSON
@@ -113,9 +137,10 @@ Precedence: CLI options > process DETENT_* env > operator .env > legacy ORCHESTR
 
 Run commands from the target repository root containing detent.json. Human approvals
 and clarifications prompt on stdin and require a TTY; without a TTY the workflow
-persists awaiting_human/stopped state. An explicit operator decision may instead be
-submitted noninteractively with approve/reject using the pending checkpoint's token
-shown by status or the awaiting message, then resumed until the next mandatory checkpoint.
+persists awaiting_human/stopped state. An explicit operator decision or clarification
+answer may instead be submitted noninteractively with approve/reject or answer using
+the pending checkpoint's token shown by status or the awaiting message, then resumed
+until the next mandatory checkpoint.
 
 run --approval-policy selects strict, standard (default), or bounded_autonomous
 approval profiles. The policy is validated before execution and persisted with the
@@ -597,6 +622,64 @@ func cmdDecision(args []string, decision string) int {
 		return 1
 	}
 	fmt.Printf("%s: workflow %s recorded %s for %s checkpoint (plan revision %d, subject %s); continue noninteractively with: detent resume %s\n", verb, st.ID, decision, *kind, *revision, *subject, st.ID)
+	return 0
+}
+
+func cmdAnswer(args []string) int {
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	revision := fs.Int("revision", 0, "plan revision")
+	task := fs.String("task", "", "pending task key")
+	round := fs.Int("round", 0, "clarification round")
+	token := fs.String("token", "", "one-time clarification token from the pending checkpoint")
+	var answers answerList
+	fs.Var(&answers, "answer", "answer for a question identity: <question-id>=<answer> (repeatable)")
+	id := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		id = args[0]
+		args = args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if id == "" && fs.NArg() == 1 {
+		id = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "answer takes one workflow id or name")
+		return 2
+	}
+	if id == "" {
+		fmt.Fprintln(os.Stderr, "answer: workflow id or name is required")
+		return 2
+	}
+	if *revision <= 0 || strings.TrimSpace(*task) == "" || *round <= 0 || strings.TrimSpace(*token) == "" || len(answers) == 0 {
+		fmt.Fprintln(os.Stderr, "answer: --revision, --task, --round, --token, and at least one --answer are required")
+		return 2
+	}
+	eng, err := baseEngineFor()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "answer: %v\n", err)
+		return 1
+	}
+	resolved, err := state.ResolveWorkflowRef(eng.VarRoot, id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "answer: %v\n", err)
+		return 1
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	st, err := eng.AnswerClarification(ctx, workflow.AnswerRequest{
+		WorkflowID: resolved,
+		Task:       *task,
+		Revision:   *revision,
+		Round:      *round,
+		Token:      *token,
+		Answers:    answers,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "answer failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("answer: workflow %s recorded clarification answers (plan revision %d, round %d); continue noninteractively with: detent resume %s\n", st.ID, *revision, *round, st.ID)
 	return 0
 }
 

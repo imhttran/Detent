@@ -96,17 +96,20 @@ func (c lateDone) Done() <-chan struct{} {
 func TestAwaitingHumanErrorMessage(t *testing.T) {
 	t.Parallel()
 	err := &AwaitingHumanError{
-		WorkflowID:  "wf-1",
-		Kind:        "clarification",
-		Task:        "requirements",
-		Summary:     "clarification required",
-		Questions:   []string{"Which expiry?"},
-		Revision:    1,
-		SubjectHash: "abc",
-		ResumeCmd:   "detent resume wf-1",
+		WorkflowID:         "wf-1",
+		Kind:               "clarification",
+		Task:               "requirements",
+		Summary:            "clarification required",
+		Questions:          []string{"Which expiry?"},
+		QuestionIDs:        []string{"q1"},
+		Round:              1,
+		Revision:           1,
+		SubjectHash:        "abc",
+		ClarificationToken: "answer-token-1",
+		ResumeCmd:          "detent resume wf-1",
 	}
 	msg := err.Error()
-	for _, want := range []string{"wf-1", "clarification", "requirements", "Which expiry?", "detent resume wf-1", "Consequences"} {
+	for _, want := range []string{"wf-1", "clarification", "requirements", "Which expiry?", "[q1]", "detent answer wf-1", "--revision 1", "--task requirements", "--round 1", "--token answer-token-1", "--answer q1=<answer>", "detent resume wf-1", "Consequences"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("message missing %q: %s", want, msg)
 		}

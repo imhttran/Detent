@@ -128,7 +128,7 @@ func (s *scn) golden(name string) {
 		g.Approvals = append(g.Approvals, state.Approval{Kind: a.Kind, Task: a.Task, SubjectHash: a.SubjectHash, Revision: a.Revision, Decision: a.Decision, Feedback: a.Feedback, Actor: a.Actor, Policy: a.Policy})
 	}
 	for _, c := range st.Clarifications {
-		g.Clarifications = append(g.Clarifications, state.Clarification{Task: c.Task, Revision: c.Revision, Round: c.Round, Questions: c.Questions, Answers: c.Answers, Actor: c.Actor})
+		g.Clarifications = append(g.Clarifications, state.Clarification{Task: c.Task, Revision: c.Revision, Round: c.Round, QuestionIDs: c.QuestionIDs, Questions: c.Questions, Answers: c.Answers, Actor: c.Actor})
 	}
 	for _, a := range st.Artifacts {
 		g.Artifacts = append(g.Artifacts, fmt.Sprintf("%s/%s r%d a%d %s", a.Task, a.Name, a.Revision, a.Attempt, a.Digest))

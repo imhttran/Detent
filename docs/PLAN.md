@@ -71,7 +71,7 @@ The following enhancements are explicitly deferred and are **not implemented** i
 | ---------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | GitHub Issues and pull request integration           | Partial  | Explicit issue input and authorized progress/result comments implemented (issue #15, D25); issue edits and pull request lifecycle remain deferred (issue #16). |
 | Improved one-shot execution                          | Deferred | Refine provider one-shot prompt/result handling and diagnostics without adding a custom agent loop.                                |
-| Noninteractive clarification                         | Deferred | Operator-side answer submission for clarification checkpoints beyond the current TTY-only path.                                    |
+| Noninteractive clarification                         | Implemented | Operator-side answer submission with a per-checkpoint token bound to workflow, revision, task, round, and question identity (issue #12, D4). |
 | Workflow visualization                               | Deferred | Local visualization of task graphs, states, and checkpoints without adding an unapproved service boundary.                         |
 | Advanced metrics and provider performance comparison | Partial  | Attempt outcome, latency, and recovery breakdowns are implemented; filters, export, and comparison reporting remain.               |
 | Cross-platform sandboxing                            | Deferred | Non-macOS verification isolation to replace the deprecated macOS-only `sandbox-exec` profile.                                      |
@@ -82,7 +82,6 @@ The following enhancements are explicitly deferred and are **not implemented** i
 ## 4. Near-term follow-ups (not scheduled)
 
 - Evaluate replacing the deprecated macOS sandbox profile with a supported isolation mechanism across platforms.
-- Add noninteractive clarification answers once an operator-side token/state design is approved.
 - Expand metrics reporting while keeping event-derived calculation and local state semantics.
 
 Post-migration review backlog:

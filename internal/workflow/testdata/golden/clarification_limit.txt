@@ -80,6 +80,9 @@ engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"clarificati
    "task": "requirements",
    "revision": 1,
    "round": 1,
+   "question_ids": [
+    "q1"
+   ],
    "questions": [
     "Which?"
    ],
@@ -93,6 +96,9 @@ engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"clarificati
    "task": "requirements",
    "revision": 1,
    "round": 2,
+   "question_ids": [
+    "q1"
+   ],
    "questions": [
     "Which?"
    ],

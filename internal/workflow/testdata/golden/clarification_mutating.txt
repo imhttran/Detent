@@ -203,6 +203,9 @@ engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"policy viol
    "task": "impl",
    "revision": 1,
    "round": 1,
+   "question_ids": [
+    "q1"
+   ],
    "questions": [
     "Which file?"
    ],
