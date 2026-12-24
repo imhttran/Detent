@@ -1,6 +1,9 @@
 run: err=workflow <id> is awaiting human clarification for task "requirements": clarification required for task "requirements"
 Required clarification answers:
-  - Which?
+  - [q1] Which?
+After explicit owner authorization, submit the answers noninteractively:
+  detent answer <id> --revision 1 --task requirements --round 1 --token <hex> --answer q1=<answer>
+Then resume without a TTY: detent resume <id>
 Run this exact command in a terminal to continue: detent resume <id>
 Consequences: nothing proceeds or reaches the repository until the required decision or clarification is entered; rejecting reruns the producing task within its attempt budget, and exhausting the budget fails the workflow.
  awaiting=true stopped=false
@@ -229,6 +232,9 @@ engine task= attempt=0 workflow_completed/completed origin=MOCK {"plan_revision"
    "task": "requirements",
    "revision": 1,
    "round": 1,
+   "question_ids": [
+    "q1"
+   ],
    "questions": [
     "Which?"
    ],

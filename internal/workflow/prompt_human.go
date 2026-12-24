@@ -17,16 +17,19 @@ var ErrStopped = errors.New("workflow stopped safely")
 var ErrAwaitingHuman = errors.New("workflow is awaiting human input")
 
 type AwaitingHumanError struct {
-	WorkflowID    string
-	Kind          string
-	ApprovalKind  string
-	Task          string
-	Summary       string
-	Questions     []string
-	Revision      int
-	SubjectHash   string
-	ApprovalToken string
-	ResumeCmd     string
+	WorkflowID         string
+	Kind               string
+	ApprovalKind       string
+	Task               string
+	Summary            string
+	Questions          []string
+	QuestionIDs        []string
+	Round              int
+	Revision           int
+	SubjectHash        string
+	ApprovalToken      string
+	ClarificationToken string
+	ResumeCmd          string
 }
 
 func (e *AwaitingHumanError) Error() string {
@@ -41,8 +44,12 @@ func (e *AwaitingHumanError) Error() string {
 	b.WriteString("\n")
 	if len(e.Questions) > 0 {
 		b.WriteString("Required clarification answers:\n")
-		for _, q := range e.Questions {
-			fmt.Fprintf(&b, "  - %s\n", printable(q))
+		for i, q := range e.Questions {
+			if i < len(e.QuestionIDs) && e.QuestionIDs[i] != "" {
+				fmt.Fprintf(&b, "  - [%s] %s\n", e.QuestionIDs[i], printable(q))
+			} else {
+				fmt.Fprintf(&b, "  - %s\n", printable(q))
+			}
 		}
 	}
 	if e.SubjectHash != "" {
@@ -56,6 +63,18 @@ func (e *AwaitingHumanError) Error() string {
 		fmt.Fprintf(&b, "After explicit owner approval, submit the decision noninteractively:\n")
 		fmt.Fprintf(&b, "  detent approve %s --kind %s --revision %d --subject-hash %s%s --token %s\n", e.WorkflowID, e.ApprovalKind, e.Revision, e.SubjectHash, task, e.ApprovalToken)
 		fmt.Fprintf(&b, "  detent reject %s --kind %s --revision %d --subject-hash %s%s --token %s --feedback \"<feedback>\"\n", e.WorkflowID, e.ApprovalKind, e.Revision, e.SubjectHash, task, e.ApprovalToken)
+		fmt.Fprintf(&b, "Then resume without a TTY: detent resume %s\n", e.WorkflowID)
+	}
+	if e.ClarificationToken != "" && len(e.Questions) > 0 {
+		answerFlags := " --answer <question-id>=<answer>"
+		if len(e.QuestionIDs) > 0 {
+			answerFlags = ""
+			for _, qid := range e.QuestionIDs {
+				answerFlags += " --answer " + qid + "=<answer>"
+			}
+		}
+		fmt.Fprintf(&b, "After explicit owner authorization, submit the answers noninteractively:\n")
+		fmt.Fprintf(&b, "  detent answer %s --revision %d --task %s --round %d --token %s%s\n", e.WorkflowID, e.Revision, e.Task, e.Round, e.ClarificationToken, answerFlags)
 		fmt.Fprintf(&b, "Then resume without a TTY: detent resume %s\n", e.WorkflowID)
 	}
 	fmt.Fprintf(&b, "Run this exact command in a terminal to continue: %s\n", e.ResumeCmd)

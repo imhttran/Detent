@@ -41,7 +41,7 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 - Prefer the simplest solution, the standard library, and existing patterns. Avoid new dependencies and speculative abstractions.
 - Work autonomously end-to-end within the approved scope and make routine engineering decisions without asking. Stop only for genuine blockers, destructive operations, security-sensitive actions, scope changes, or workspace conflicts that cannot be resolved safely.
-- Human approval and clarification checkpoints are owned by the operator: never fabricate or self-approve a decision. A supervising agent may submit an explicit operator approval or rejection noninteractively only when the operator issued that decision, using the pending checkpoint's token; orchestrated worker agents have no approval channel, and clarifications remain operator-only.
+- Human approval and clarification checkpoints are owned by the operator: never fabricate or self-approve a decision. A supervising agent may submit an explicit operator approval, rejection, or clarification answer noninteractively only when the operator issued that decision, using the pending checkpoint's token; orchestrated worker agents have no approval channel, and clarifications remain operator-only.
 
 ## 6. Security and authorization boundaries
 
