@@ -85,6 +85,10 @@ func run(args []string) int {
 		return cmdResume(rest)
 	case "publish":
 		return cmdPublish(rest)
+	case "pr":
+		return cmdPR(rest)
+	case "pr-status":
+		return cmdPRStatus(rest)
 	case "approve":
 		return cmdDecision(rest, state.DecisionApproved)
 	case "reject":
@@ -119,6 +123,10 @@ Commands:
   list                      Print persisted workflows (id, name, status) as JSON
   resume <workflow-id|name> Resume a stopped or human-pending workflow (noninteractively consumes recorded decisions)
   publish <workflow-id|name> Retry a failed result comment for a completed or failed workflow (runs no tasks)
+  pr <workflow-id|name> --base <branch> [--head <branch>] [--repository <owner>/<repo>] [--title <title>] [--approve --subject-hash <hash>] [--github-mock <file>]
+                            Preview or explicitly approve delivery of an applied workflow as a branch and GitHub pull request
+  pr-status <workflow-id|name> [--repository <owner>/<repo>] [--github-mock <file>]
+                            Print live pull request, CI check, and review status as JSON
   approve <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> [--task <key>] [--feedback <text>]
   reject <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
   answer <workflow-id|name> --revision <n> --task <key> --round <n> --token <token> --answer <question-id>=<answer>...
@@ -152,6 +160,14 @@ progress/result comments on that same issue; no other issue is modified. Tokens 
 from DETENT_GITHUB_TOKEN (trusted .env or environment), GH_TOKEN, or GITHUB_TOKEN and
 are never persisted, logged, prompted, or passed to providers. --github-mock <file>
 uses a deterministic offline issue fixture with no token or network access.
+
+pr previews or explicitly approves delivery of a completed, applied workflow as a
+branch and GitHub pull request. Preview prints the approval subject; rerun with
+--approve --subject-hash to record the operator approval for that applied diff and
+target branch. Detent never force-pushes or auto-merges. The token needs Contents and
+Pull requests write access for pr, and read access to Pull requests, checks, and commit
+statuses for pr-status; --github-mock <file> provides an offline pull request fixture
+and reuses a linked issue mock when omitted.
 `)
 }
 
@@ -352,6 +368,37 @@ func issueTrackerForResume(st *state.State) github.Tracker {
 		return github.Unavailable{Err: err}
 	}
 	return client
+}
+
+func pullRequestClientFor(mockPath string, st *state.State) (github.PullRequestClient, error) {
+	path := strings.TrimSpace(mockPath)
+	if path == "" && st != nil && st.Issue != nil {
+		path = strings.TrimSpace(st.Issue.MockFile)
+	}
+	if path != "" {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("resolve github mock file: %w", err)
+		}
+		mock, err := github.LoadMock(abs)
+		if err != nil {
+			return nil, err
+		}
+		return mock, nil
+	}
+	root, err := repoRoot()
+	if err != nil {
+		return nil, err
+	}
+	token, err := github.ResolveToken(root, filepath.Join(root, "var"))
+	if err != nil {
+		return nil, err
+	}
+	client, err := github.NewClient(github.Options{Token: token.Token})
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 func signalContext() (context.Context, context.CancelFunc) {
@@ -562,6 +609,243 @@ func cmdPublish(args []string) int {
 		return 1
 	}
 	fmt.Printf("publish: workflow %s result is published\n", id)
+	return 0
+}
+
+func cmdPR(args []string) int {
+	fs := flag.NewFlagSet("pr", flag.ContinueOnError)
+	repository := fs.String("repository", "", "GitHub repository owner/repo for the pull request (defaults to origin remote or linked issue repository)")
+	base := fs.String("base", "", "target base branch for the pull request (required)")
+	head := fs.String("head", "", "head branch for the pull request (default detent/<workflow-id>)")
+	title := fs.String("title", "", "pull request title (default Detent workflow <workflow-id>)")
+	approve := fs.Bool("approve", false, "explicitly approve the applied diff and target branch and create the pull request")
+	subject := fs.String("subject-hash", "", "approval subject hash printed by a preview invocation (required with --approve)")
+	githubMock := fs.String("github-mock", "", "offline GitHub pull request mock file (optional; reuses linked issue mock)")
+	id := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		id = args[0]
+		args = args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if id == "" && fs.NArg() == 1 {
+		id = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "pr takes one workflow id or name")
+		return 2
+	}
+	if id == "" {
+		fmt.Fprintln(os.Stderr, "usage: detent pr <workflow-id|name> --base <branch> [flags]")
+		return 2
+	}
+	baseBranch := strings.TrimSpace(*base)
+	if baseBranch == "" {
+		fmt.Fprintln(os.Stderr, "pr: --base is required")
+		return 2
+	}
+	if err := github.ValidateBranchName(baseBranch); err != nil {
+		fmt.Fprintf(os.Stderr, "pr: invalid base branch: %v\n", err)
+		return 2
+	}
+	headBranch := strings.TrimSpace(*head)
+	if headBranch != "" {
+		if err := github.ValidateBranchName(headBranch); err != nil {
+			fmt.Fprintf(os.Stderr, "pr: invalid head branch: %v\n", err)
+			return 2
+		}
+		if headBranch == baseBranch {
+			fmt.Fprintln(os.Stderr, "pr: --head must differ from --base")
+			return 2
+		}
+	}
+	subjectHash := strings.TrimSpace(*subject)
+	if *approve && subjectHash == "" {
+		fmt.Fprintln(os.Stderr, "pr: --approve requires --subject-hash from a preview invocation")
+		return 2
+	}
+	if !*approve && subjectHash != "" {
+		fmt.Fprintln(os.Stderr, "pr: --subject-hash requires --approve")
+		return 2
+	}
+	repoRaw := strings.TrimSpace(*repository)
+	if repoRaw != "" {
+		if _, err := github.ParseRepository(repoRaw); err != nil {
+			fmt.Fprintf(os.Stderr, "pr: %v\n", err)
+			return 2
+		}
+	}
+	if strings.TrimSpace(*githubMock) != "" {
+		abs, aerr := filepath.Abs(*githubMock)
+		if aerr != nil {
+			fmt.Fprintf(os.Stderr, "pr: resolve github mock file: %v\n", aerr)
+			return 1
+		}
+		if _, merr := github.LoadMock(abs); merr != nil {
+			fmt.Fprintf(os.Stderr, "pr: %v\n", merr)
+			return 1
+		}
+	}
+	eng, err := baseEngineFor()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr: %v\n", err)
+		return 1
+	}
+	resolved, err := state.ResolveWorkflowRef(eng.VarRoot, id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr: %v\n", err)
+		return 1
+	}
+	if *approve {
+		stored, lerr := state.NewStore(eng.VarRoot, resolved).Load()
+		if lerr != nil {
+			fmt.Fprintf(os.Stderr, "pr: %v\n", lerr)
+			return 1
+		}
+		client, cerr := pullRequestClientFor(*githubMock, stored)
+		if cerr != nil {
+			fmt.Fprintf(os.Stderr, "pr: %v\n", cerr)
+			return 1
+		}
+		eng.Pulls = client
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	outcome, err := eng.PullRequest(ctx, resolved, workflow.PullRequestRequest{
+		Repository:  repoRaw,
+		BaseBranch:  baseBranch,
+		HeadBranch:  headBranch,
+		Title:       *title,
+		Approve:     *approve,
+		SubjectHash: subjectHash,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr failed: %v\n", err)
+		return 1
+	}
+	if outcome.Existing && outcome.PullRequest != nil {
+		fmt.Printf("pr: workflow %s pull request #%d already linked: %s\n", outcome.WorkflowID, outcome.PullRequest.Number, outcome.PullRequest.URL)
+		return 0
+	}
+	if !outcome.Approved {
+		fmt.Printf("pr: workflow %s repository=%s base=%s head=%s title=%q diff=%s source_head=%s\n", outcome.WorkflowID, outcome.Repository, outcome.BaseBranch, outcome.HeadBranch, outcome.Title, outcome.DiffHash, outcome.SourceHead)
+		fmt.Printf("pr: explicit approval required for the applied diff and target branch; subject=%s\n", outcome.SubjectHash)
+		fmt.Printf("pr: rerun with: %s\n", pullRequestRerunCommand(outcome, *githubMock))
+		return 0
+	}
+	if outcome.PullRequest == nil {
+		fmt.Fprintf(os.Stderr, "pr: workflow %s returned no pull request\n", outcome.WorkflowID)
+		return 1
+	}
+	fmt.Printf("pr: workflow %s created pull request #%d: %s (base=%s head=%s head_sha=%s)\n", outcome.WorkflowID, outcome.PullRequest.Number, outcome.PullRequest.URL, outcome.BaseBranch, outcome.HeadBranch, outcome.PullRequest.HeadSHA)
+	return 0
+}
+
+func shellQuoteArg(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("._-/@:+=", r):
+		default:
+			safe = false
+		}
+		if !safe {
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func pullRequestRerunCommand(outcome *workflow.PullRequestOutcome, mockPath string) string {
+	args := []string{
+		"detent", "pr", outcome.WorkflowID,
+		"--repository", outcome.Repository,
+		"--base", outcome.BaseBranch,
+		"--head", outcome.HeadBranch,
+	}
+	if outcome.Title != "" && outcome.Title != "Detent workflow "+outcome.WorkflowID {
+		args = append(args, "--title", outcome.Title)
+	}
+	if strings.TrimSpace(mockPath) != "" {
+		args = append(args, "--github-mock", strings.TrimSpace(mockPath))
+	}
+	args = append(args, "--approve", "--subject-hash", outcome.SubjectHash)
+	for i := range args {
+		args[i] = shellQuoteArg(args[i])
+	}
+	return strings.Join(args, " ")
+}
+
+func cmdPRStatus(args []string) int {
+	fs := flag.NewFlagSet("pr-status", flag.ContinueOnError)
+	repository := fs.String("repository", "", "GitHub repository owner/repo (must match the recorded pull request repository)")
+	githubMock := fs.String("github-mock", "", "offline GitHub pull request mock file (optional; reuses linked issue mock)")
+	id := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		id = args[0]
+		args = args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if id == "" && fs.NArg() == 1 {
+		id = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "pr-status takes one workflow id or name")
+		return 2
+	}
+	if id == "" {
+		fmt.Fprintln(os.Stderr, "usage: detent pr-status <workflow-id|name> [--repository <owner>/<repo>] [--github-mock <file>]")
+		return 2
+	}
+	repoRaw := strings.TrimSpace(*repository)
+	if repoRaw != "" {
+		if _, err := github.ParseRepository(repoRaw); err != nil {
+			fmt.Fprintf(os.Stderr, "pr-status: %v\n", err)
+			return 2
+		}
+	}
+	eng, err := baseEngineFor()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr-status: %v\n", err)
+		return 1
+	}
+	resolved, err := state.ResolveWorkflowRef(eng.VarRoot, id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr-status: %v\n", err)
+		return 1
+	}
+	stored, err := state.NewStore(eng.VarRoot, resolved).Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr-status: %v\n", err)
+		return 1
+	}
+	client, err := pullRequestClientFor(*githubMock, stored)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr-status: %v\n", err)
+		return 1
+	}
+	eng.Pulls = client
+	ctx, cancel := signalContext()
+	defer cancel()
+	observation, err := eng.PullRequestStatus(ctx, resolved, repoRaw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr-status failed: %v\n", err)
+		return 1
+	}
+	data, err := json.MarshalIndent(observation, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pr-status: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
 	return 0
 }
 
