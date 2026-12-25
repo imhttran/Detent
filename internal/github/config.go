@@ -44,7 +44,7 @@ func ResolveToken(root, varRoot string) (TokenConfig, error) {
 			return TokenConfig{Token: v, Source: key + " environment variable"}, nil
 		}
 	}
-	return TokenConfig{}, fmt.Errorf("github: authentication token is required; set DETENT_GITHUB_TOKEN in the trusted Detent configuration (fine-grained token with Issues read access, plus write access for --issue-publish), GH_TOKEN, or GITHUB_TOKEN")
+	return TokenConfig{}, fmt.Errorf("github: authentication token is required; set DETENT_GITHUB_TOKEN in the trusted Detent configuration (fine-grained token with Issues read access, plus Issues write for --issue-publish and Contents/Pull requests write for detent pr), GH_TOKEN, or GITHUB_TOKEN")
 }
 
 // Unavailable is a tracker that reports a configuration error for every call.

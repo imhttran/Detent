@@ -27,21 +27,27 @@ type MockIssue struct {
 	URL        string `json:"url,omitempty"`
 }
 
-// MockFile is the strict JSON format for offline GitHub issue mocks.
+// MockFile is the strict JSON format for offline GitHub issue and pull
+// request mocks.
 type MockFile struct {
-	Issue    MockIssue     `json:"issue"`
-	Comments []MockComment `json:"comments,omitempty"`
+	Issue        MockIssue         `json:"issue"`
+	Comments     []MockComment     `json:"comments,omitempty"`
+	PullRequests []MockPullRequest `json:"pull_requests,omitempty"`
+	BranchRefs   map[string]string `json:"branch_refs,omitempty"`
 }
 
 // Mock is an offline, deterministic Tracker backed by one local JSON file. It
 // serves exactly one issue and rejects any request for a different issue.
 type Mock struct {
-	mu       sync.Mutex
-	path     string
-	ref      Ref
-	issue    Issue
-	comments []Comment
-	nextID   int64
+	mu             sync.Mutex
+	path           string
+	ref            Ref
+	issue          Issue
+	comments       []Comment
+	nextID         int64
+	pullRequests   []MockPullRequest
+	nextPullNumber int
+	branchRefs     map[string]string
 }
 
 // LoadMock loads an offline mock file. It performs no network access and needs
@@ -107,6 +113,17 @@ func LoadMock(path string) (*Mock, error) {
 		}
 		m.comments = append(m.comments, Comment{ID: id, URL: fmt.Sprintf("%s#issuecomment-%d", ref.URL(), id), Body: c.Body})
 	}
+	branchRefs, err := normalizeMockBranchRefs(file.BranchRefs)
+	if err != nil {
+		return nil, fmt.Errorf("github mock: %w", err)
+	}
+	pullRequests, nextPullNumber, err := normalizeMockPullRequests(file.PullRequests)
+	if err != nil {
+		return nil, fmt.Errorf("github mock: %w", err)
+	}
+	m.branchRefs = branchRefs
+	m.pullRequests = pullRequests
+	m.nextPullNumber = nextPullNumber
 	return m, nil
 }
 

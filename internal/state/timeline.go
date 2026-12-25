@@ -13,6 +13,7 @@ var timelineDetailKeys = []string{
 	"exit_code", "timed_out", "infrastructure_failure", "duration_ms", "attempt_next",
 	"revision", "from_revision", "to_revision", "review_independent", "cooldown_until", "cooldown_wait_ms",
 	"issue", "issue_publish", "repository", "issue_number", "issue_url", "publish", "update_key", "comment_url",
+	"pull_request_number", "pull_request_url", "head_branch", "base_branch", "head_sha", "base_sha",
 }
 
 // timelineTextLimit bounds values such as "reason", which can hold provider output.

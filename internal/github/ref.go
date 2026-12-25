@@ -1,6 +1,6 @@
-// Package github provides a minimal, least-privilege GitHub Issues API client
-// for resolving explicit repository/issue references and publishing authorized
-// workflow updates to the linked issue.
+// Package github provides a minimal, least-privilege GitHub Issues and pull
+// request API client for resolving explicit references, publishing authorized
+// workflow updates, and delivering explicitly approved workflow pull requests.
 package github
 
 import (

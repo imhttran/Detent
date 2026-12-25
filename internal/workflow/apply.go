@@ -16,6 +16,7 @@ type AppliedRecord struct {
 	DiffHash                 string    `json:"diff_hash"`
 	PlanRevision             int       `json:"plan_revision"`
 	SourceFingerprint        string    `json:"source_fingerprint"`
+	SourceHead               string    `json:"source_head,omitempty"`
 	AppliedSourceFingerprint string    `json:"applied_source_fingerprint,omitempty"`
 	UnrelatedSourceChanges   []string  `json:"unrelated_source_changes,omitempty"`
 	ApprovalAt               time.Time `json:"approval_at"`
@@ -67,6 +68,10 @@ func (e *Engine) Apply(id string) (*state.State, error) {
 		}
 		return st, fmt.Errorf("apply: release approval is stale or rejected for current diff/revision (current hash %s, revision %d)", diffHash, st.PlanRevision)
 	}
+	sourceHead, err := workspace.SourceHead(e.RepoRoot)
+	if err != nil {
+		return st, err
+	}
 	report, err := workspace.ApplyChecked(ws, workspace.ApplyOptions{
 		ExpectedFingerprint: st.SourceFingerprint,
 		Baseline:            baseline,
@@ -75,11 +80,19 @@ func (e *Engine) Apply(id string) (*state.State, error) {
 	if err != nil {
 		return st, err
 	}
+	afterHead, err := workspace.SourceHead(e.RepoRoot)
+	if err != nil {
+		return st, err
+	}
+	if afterHead != sourceHead {
+		return st, fmt.Errorf("apply: source repository HEAD changed during apply; refusing to record applied state")
+	}
 	rec := AppliedRecord{
 		WorkflowID:               id,
 		DiffHash:                 diffHash,
 		PlanRevision:             st.PlanRevision,
 		SourceFingerprint:        st.SourceFingerprint,
+		SourceHead:               sourceHead,
 		AppliedSourceFingerprint: report.AfterFingerprint,
 		UnrelatedSourceChanges:   report.UnrelatedSourceChanges,
 		ApprovalAt:               approval.At,

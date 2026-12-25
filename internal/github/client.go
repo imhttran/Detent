@@ -63,8 +63,9 @@ type Options struct {
 	Sleep        func(ctx context.Context, d time.Duration) error
 }
 
-// Client is a small least-privilege GitHub Issues REST client. It only reads
-// one issue and its comments and creates comments on that same issue.
+// Client is a small least-privilege GitHub Issues and pull request REST client.
+// Issue operations are limited to one explicit issue; pull request operations
+// create commits/branches/PRs and observe checks and reviews without merging.
 type Client struct {
 	token        string
 	baseURL      string
@@ -77,7 +78,7 @@ type Client struct {
 
 func validateToken(token string) error {
 	if strings.TrimSpace(token) == "" {
-		return fmt.Errorf("github: authentication token is required; set DETENT_GITHUB_TOKEN in the trusted Detent configuration (fine-grained token with Issues read access, plus write access for --issue-publish), GH_TOKEN, or GITHUB_TOKEN")
+		return fmt.Errorf("github: authentication token is required; set DETENT_GITHUB_TOKEN in the trusted Detent configuration (fine-grained token with Issues read access, plus Issues write for --issue-publish and Contents/Pull requests write for detent pr), GH_TOKEN, or GITHUB_TOKEN")
 	}
 	if strings.TrimSpace(token) != token {
 		return fmt.Errorf("github: authentication token must not have leading or trailing whitespace")
@@ -326,7 +327,7 @@ func (c *Client) statusError(method, path string, resp *http.Response, body []by
 	if msg == "" {
 		msg = http.StatusText(resp.StatusCode)
 	}
-	apiErr := fmt.Errorf("GitHub API %s %s: HTTP %d: %s", method, path, resp.StatusCode, c.redact(clipRunes(msg, 300)))
+	apiErr := &APIError{Method: method, Path: path, StatusCode: resp.StatusCode, Message: c.redact(clipRunes(msg, 300))}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		hint := &retryHint{}
 		if d, ok := parseRetryAfter(resp.Header.Get("Retry-After")); ok {
