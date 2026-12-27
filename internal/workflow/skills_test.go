@@ -11,6 +11,7 @@ import (
 )
 
 func TestRunRejectsIncompatibleSkillsBeforeProviderDispatch(t *testing.T) {
+	t.Parallel()
 	repo := setupRepo(t)
 	if err := os.Remove(filepath.Join(repo, ".claude", "skills", "release")); err != nil {
 		t.Fatal(err)
