@@ -1,0 +1,86 @@
+package state
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func reportFixture(status Status) (*State, []Event) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	st := NewState("wf1", "Build SECRET | <b>x</b>\nnext", "mock", OriginMock, t0)
+	st.Status = status
+	st.Tasks = []TaskState{
+		{Spec: TaskSpec{Key: "requirements", Title: "Req", Skill: "requirements"}, Status: TaskDone, Attempts: 1, Revision: 1, Summary: "reqs SECRET", Origin: OriginMock},
+		{Spec: TaskSpec{Key: "impl", Title: "Impl | x", Skill: "implementation", DependsOn: []string{"requirements"}}, Status: TaskDone, Attempts: 1, Revision: 1, Origin: OriginMock},
+		{Spec: TaskSpec{Key: "test", Title: "Test", Skill: "testing", DependsOn: []string{"impl"}}, Status: TaskFailed, Attempts: 2, Revision: 1, LastError: "boom SECRET"},
+	}
+	st.Artifacts = []ArtifactRef{{Task: "impl", Name: "result.json", Revision: 1, Attempt: 1, Path: "artifacts/r1/impl/a1/result.json", Digest: "sha256:abc", Size: 7}}
+	st.Approvals = []Approval{{Kind: ApprovalPlan, Revision: 1, Decision: DecisionApproved, Actor: ActorHuman, Feedback: "SECRET feedback", SubjectHash: "h", At: at(1)}}
+	ev := []Event{
+		{Seq: 1, Time: at(0), Type: EventWorkflowStarted, Origin: OriginMock},
+		{Seq: 2, Time: at(1), Type: EventTaskStarted, Task: "impl", Attempt: 1, Origin: OriginMock},
+		{Seq: 3, Time: at(5), Type: EventTaskCompleted, Task: "impl", Attempt: 1, Origin: OriginMock, Detail: map[string]any{"duration_ms": float64(4000)}},
+		{Seq: 4, Time: at(6), Type: EventVerification, Task: "impl", Outcome: "passed"},
+		{Seq: 5, Time: at(7), Type: EventVerification, Task: "test", Outcome: "failed", Detail: map[string]any{"output": "SECRET"}},
+		{Seq: 6, Time: at(8), Type: EventPolicy, Outcome: "violation"},
+	}
+	switch status {
+	case StatusCompleted:
+		ev = append(ev, Event{Seq: 7, Time: at(10), Type: EventWorkflowCompleted})
+	case StatusFailed:
+		ev = append(ev, Event{Seq: 7, Time: at(10), Type: EventWorkflowFailed})
+	}
+	return st, ev
+}
+
+func TestBuildReport(t *testing.T) {
+	redact := func(s string) string { return strings.ReplaceAll(s, "SECRET", "[REDACTED]") }
+	for _, status := range []Status{StatusCompleted, StatusFailed, StatusStopped} {
+		st, ev := reportFixture(status)
+		rep := BuildReport(st, ev, redact)
+		data, _ := json.Marshal(rep)
+		md := RenderMarkdown(rep)
+		for name, out := range map[string]string{"json": string(data), "markdown": md} {
+			if strings.Contains(out, "SECRET") {
+				t.Fatalf("%s %s leaks secret: %s", status, name, out)
+			}
+		}
+		if strings.Contains(md, "<b>") || strings.Contains(md, "Impl | x") {
+			t.Fatalf("%s markdown not escaped: %s", status, md)
+		}
+		if rep.Outcome.Status != string(status) || rep.Outcome.TasksCompleted != 2 || rep.Outcome.TasksFailed != 1 || rep.Outcome.TasksOther != 0 {
+			t.Fatalf("%s outcome = %+v", status, rep.Outcome)
+		}
+		if rep.Verification != (ReportVerification{Passed: 1, Failed: 1, PolicyViolations: 1}) {
+			t.Fatalf("verification = %+v", rep.Verification)
+		}
+		if len(rep.Tasks[1].Artifacts) != 1 || rep.Tasks[1].Artifacts[0].Digest != "sha256:abc" || rep.Tasks[1].DependsOn[0] != "requirements" {
+			t.Fatalf("task mapping = %+v", rep.Tasks[1])
+		}
+		if len(rep.Approvals) != 1 || strings.Contains(string(data), "feedback") {
+			t.Fatalf("approvals = %+v", rep.Approvals)
+		}
+		// Same calculations as `detent metrics` for this workflow.
+		want := ComputeMetrics(withWorkflow(ev, st.ID))
+		if rep.Metrics.Attempts != want.TaskAttempts || rep.Metrics.ProviderSeconds != want.ProviderSeconds ||
+			rep.Metrics.Parallelism.TaskSeconds != want.Parallelism.TaskSeconds || rep.Metrics.Origins[OriginMock] != 1 {
+			t.Fatalf("metrics mismatch: %+v vs %+v", rep.Metrics, want)
+		}
+		partial := strings.Contains(strings.Join(rep.Limitations, " "), "partial")
+		if partial != (status != StatusCompleted) || !strings.Contains(strings.Join(rep.Limitations, " "), "MOCK") {
+			t.Fatalf("%s limitations = %v", status, rep.Limitations)
+		}
+	}
+}
+
+func withWorkflow(events []Event, id string) []Event {
+	out := make([]Event, len(events))
+	for i, e := range events {
+		e.Workflow = id
+		out[i] = e
+	}
+	return out
+}

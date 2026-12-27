@@ -525,6 +525,29 @@ func TestTimelineCommand(t *testing.T) {
 	}
 }
 
+func TestReportCommand(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	seedPendingDesign(t, root, "wf-report")
+	appendStartEvent(t, filepath.Join(root, "var"), "wf-report", "")
+
+	out, errOut, code := captureOutput(t, func() int { return run([]string{"report", "wf-report", "--format", "json"}) })
+	var rep state.Report
+	if err := json.Unmarshal([]byte(out), &rep); code != 0 || err != nil || rep.Workflow.ID != "wf-report" {
+		t.Fatalf("json code=%d err=%v stderr=%s out=%s", code, err, errOut, out)
+	}
+	out, _, code = captureOutput(t, func() int { return run([]string{"report", "wf-report"}) })
+	if code != 0 || !strings.HasPrefix(out, "# Workflow report: wf-report") {
+		t.Fatalf("markdown code=%d out=%s", code, out)
+	}
+	for _, args := range [][]string{{"report"}, {"report", "wf-report", "--format", "xml"}} {
+		if _, _, code := captureOutput(t, func() int { return run(args) }); code != 2 {
+			t.Fatalf("%v exit code = %d", args, code)
+		}
+	}
+}
+
 func TestReportOutcomeFailurePrintsRecovery(t *testing.T) {
 	r, w, _ := os.Pipe()
 	old := os.Stderr
