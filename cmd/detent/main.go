@@ -1201,7 +1201,7 @@ func cmdReport(args []string) int {
 		fmt.Fprintf(os.Stderr, "report: %v\n", err)
 		return 1
 	}
-	rep := state.BuildReport(st, events, func(s string) string { return provider.RedactSecrets(s) })
+	rep := state.BuildReport(st, events, provider.RedactAll)
 	if *format == "markdown" {
 		fmt.Print(state.RenderMarkdown(rep))
 		return 0

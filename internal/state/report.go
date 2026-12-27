@@ -3,6 +3,7 @@ package state
 import (
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // reportTextLimit bounds free text copied from state (request, summaries, errors).
@@ -103,11 +104,25 @@ type ReportMetrics struct {
 	VerificationSeconds    float64  `json:"verification_seconds"`
 }
 
+// escapeControl makes terminal control and bidirectional formatting characters
+// visible as \uXXXX so a report cannot drive the operator's terminal.
+func escapeControl(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Bidi_Control, r) {
+			fmt.Fprintf(&b, "\\u%04X", r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // BuildReport derives the report. redact is applied to every free-text field
 // before it is truncated.
 func BuildReport(st *State, events []Event, redact func(string) string) Report {
 	text := func(s string) string {
-		r := []rune(redact(s))
+		r := []rune(escapeControl(redact(s)))
 		if len(r) > reportTextLimit {
 			r = append(r[:reportTextLimit], '…')
 		}
@@ -121,7 +136,7 @@ func BuildReport(st *State, events []Event, redact func(string) string) Report {
 	m := ComputeMetrics(scoped)
 	rep := Report{
 		Workflow: ReportWorkflow{
-			ID: st.ID, Name: st.Name, Status: string(st.Status), Origin: st.Origin, PlanRevision: st.PlanRevision,
+			ID: st.ID, Name: text(st.Name), Status: string(st.Status), Origin: st.Origin, PlanRevision: st.PlanRevision,
 			CreatedAt: st.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"), UpdatedAt: st.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		},
 		Requirements: ReportRequirements{Request: text(st.Request)},
@@ -212,45 +227,50 @@ func reportLimitations(st *State, rep Report, events []Event) []string {
 	return out
 }
 
-// RenderMarkdown formats a report. Table cells are escaped so text cannot
-// break the table or inject markup.
+// markdownEscaper neutralizes Markdown syntax, HTML and bare-URL autolinks so
+// recorded text renders as plain text. Backslash is handled in the same pass.
+var markdownEscaper = strings.NewReplacer(
+	`\`, `\\`, "`", "\\`", "*", `\*`, "_", `\_`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "!", `\!`,
+	"#", `\#`, "|", `\|`, "~", `\~`, "&", "&amp;", "<", "&lt;", ">", "&gt;",
+	"://", `:\/\/`, "www.", `www\.`, "\n", " ", "\r", " ",
+)
+
+// RenderMarkdown formats a report. Every dynamic value goes through cell, which
+// also escapes control characters, so no recorded text can inject markup.
 func RenderMarkdown(r Report) string {
 	var b strings.Builder
-	cell := func(s string) string {
-		s = strings.NewReplacer("|", `\|`, "\n", " ", "\r", " ").Replace(s)
-		return strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(s)
-	}
+	cell := func(v any) string { return markdownEscaper.Replace(escapeControl(fmt.Sprint(v))) }
 	fmt.Fprintf(&b, "# Workflow report: %s\n\n", cell(r.Workflow.ID))
-	fmt.Fprintf(&b, "- Name: %s\n- Status: %s\n- Origin: %s\n- Plan revision: %d\n- Created: %s\n- Updated: %s\n",
-		cell(r.Workflow.Name), r.Workflow.Status, r.Workflow.Origin, r.Workflow.PlanRevision, r.Workflow.CreatedAt, r.Workflow.UpdatedAt)
+	fmt.Fprintf(&b, "- Name: %s\n- Status: %s\n- Origin: %s\n- Plan revision: %s\n- Created: %s\n- Updated: %s\n",
+		cell(r.Workflow.Name), cell(r.Workflow.Status), cell(r.Workflow.Origin), cell(r.Workflow.PlanRevision), cell(r.Workflow.CreatedAt), cell(r.Workflow.UpdatedAt))
 	if r.Workflow.Issue != "" {
 		fmt.Fprintf(&b, "- Issue: %s\n", cell(r.Workflow.Issue))
 	}
-	fmt.Fprintf(&b, "\n## Requirements\n\nRequest: %s\n\nRequirements task: %s %s\n", cell(r.Requirements.Request), r.Requirements.Status, cell(r.Requirements.Summary))
+	fmt.Fprintf(&b, "\n## Requirements\n\nRequest: %s\n\nRequirements task: %s %s\n", cell(r.Requirements.Request), cell(r.Requirements.Status), cell(r.Requirements.Summary))
 	b.WriteString("\n## Tasks\n\n| Task | Skill | Rev | Depends on | Status | Result | Attempts | Origin | Provider/model | Artifacts |\n|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, t := range r.Tasks {
 		var refs []string
 		for _, a := range t.Artifacts {
 			refs = append(refs, fmt.Sprintf("%s (a%d, %d B, %s)", a.Path, a.Attempt, a.Size, a.Digest))
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d | %s | %s | %s | %d | %s | %s | %s |\n", cell(t.Key), t.Skill, t.Revision,
-			cell(strings.Join(t.DependsOn, ", ")), t.Status, t.ResultStatus, t.Attempts, t.Origin, cell(t.Provider+"/"+t.Model), cell(strings.Join(refs, "; ")))
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", cell(t.Key), cell(t.Skill), cell(t.Revision),
+			cell(strings.Join(t.DependsOn, ", ")), cell(t.Status), cell(t.ResultStatus), cell(t.Attempts), cell(t.Origin), cell(t.Provider+"/"+t.Model), cell(strings.Join(refs, "; ")))
 	}
 	b.WriteString("\n## Approvals\n\n")
 	if len(r.Approvals) == 0 {
 		b.WriteString("None recorded.\n")
 	}
 	for _, a := range r.Approvals {
-		fmt.Fprintf(&b, "- %s %s r%d %s by %s (policy %s) at %s, subject %s\n", a.Kind, cell(a.Task), a.Revision, a.Decision, a.Actor, a.Policy, a.At, a.SubjectHash)
+		fmt.Fprintf(&b, "- %s %s r%s %s by %s (policy %s) at %s, subject %s\n", cell(a.Kind), cell(a.Task), cell(a.Revision), cell(a.Decision), cell(a.Actor), cell(a.Policy), cell(a.At), cell(a.SubjectHash))
 	}
-	fmt.Fprintf(&b, "\n## Verification\n\nPassed: %d, failed: %d, policy violations: %d\n", r.Verification.Passed, r.Verification.Failed, r.Verification.PolicyViolations)
-	fmt.Fprintf(&b, "\n## Outcome\n\nStatus %s: %d tasks completed, %d failed, %d not finished.", r.Outcome.Status, r.Outcome.TasksCompleted, r.Outcome.TasksFailed, r.Outcome.TasksOther)
+	fmt.Fprintf(&b, "\n## Verification\n\nPassed: %s, failed: %s, policy violations: %s\n", cell(r.Verification.Passed), cell(r.Verification.Failed), cell(r.Verification.PolicyViolations))
+	fmt.Fprintf(&b, "\n## Outcome\n\nStatus %s: %s tasks completed, %s failed, %s not finished.", cell(r.Outcome.Status), cell(r.Outcome.TasksCompleted), cell(r.Outcome.TasksFailed), cell(r.Outcome.TasksOther))
 	if r.Outcome.Pending != "" {
-		fmt.Fprintf(&b, " Waiting on %s.", r.Outcome.Pending)
+		fmt.Fprintf(&b, " Waiting on %s.", cell(r.Outcome.Pending))
 	}
 	m := r.Metrics
-	fmt.Fprintf(&b, "\n\n## Metrics (derived from events)\n\n- Attempts: %d, retries: %d, fallbacks: %d, rollbacks: %d\n", m.Attempts, m.Retries, m.Fallbacks, m.Rollbacks)
-	fmt.Fprintf(&b, "- Attempts by origin: %v\n", m.Origins)
+	fmt.Fprintf(&b, "\n\n## Metrics (derived from events)\n\n- Attempts: %s, retries: %s, fallbacks: %s, rollbacks: %s\n", cell(m.Attempts), cell(m.Retries), cell(m.Fallbacks), cell(m.Rollbacks))
+	fmt.Fprintf(&b, "- Attempts by origin: %s\n", cell(m.Origins))
 	fmt.Fprintf(&b, "- Provider seconds: %.3f, verification seconds: %.3f\n", m.ProviderSeconds, m.VerificationSeconds)
 	if m.EndToEndLatencySeconds != nil && m.ActiveLatencySeconds != nil {
 		fmt.Fprintf(&b, "- End-to-end seconds: %.3f, active seconds: %.3f\n", *m.EndToEndLatencySeconds, *m.ActiveLatencySeconds)

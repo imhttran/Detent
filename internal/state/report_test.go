@@ -84,3 +84,35 @@ func withWorkflow(events []Event, id string) []Event {
 	}
 	return out
 }
+
+func TestReportNeutralizesMarkupAndControl(t *testing.T) {
+	st, ev := reportFixture(StatusCompleted)
+	evil := "\x1b]52;c;AAAA\x07 \x1b[2K \u202e ![x](http://evil/p.png) [l](javascript:x) https://evil.example www.evil.example a\\|b `c` *d* # e"
+	st.Request, st.Name, st.Tasks[0].Summary = evil, evil, evil
+	rep := BuildReport(st, ev, func(s string) string { return s })
+	for name, out := range map[string]string{"markdown": RenderMarkdown(rep), "json": mustJSON(t, rep)} {
+		for _, bad := range []string{"\x1b", "\x07", "\u202e"} {
+			if strings.Contains(out, bad) {
+				t.Fatalf("%s contains control %q: %q", name, bad, out)
+			}
+		}
+	}
+	md := RenderMarkdown(rep)
+	for _, bad := range []string{"![x](", "[l](", "https://", "www.evil", "`c`", "*d*", "<"} {
+		if strings.Contains(md, bad) {
+			t.Fatalf("markdown still active %q: %s", bad, md)
+		}
+	}
+	if !strings.Contains(md, `\\u001B`) || !strings.Contains(md, `a\\\|b`) {
+		t.Fatalf("expected visible escapes: %s", md)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
