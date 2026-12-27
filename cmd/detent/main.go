@@ -108,6 +108,8 @@ func run(args []string) int {
 		return cmdTimeline(rest)
 	case "report":
 		return cmdReport(rest)
+	case "graph":
+		return cmdGraph(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		usage(os.Stderr)
@@ -136,6 +138,8 @@ Commands:
   apply <workflow-id|name>  Apply the approved workspace diff to the repository (never commits)
   report <workflow-id|name> [--format markdown|json]
                             Print a portable per-workflow report (mapping, approvals, verification, outcome, metrics, limitations)
+  graph <workflow-id|name> [--format mermaid|json]
+                            Render the validated plan graph with statuses, revisions, joins, readiness, and pending checkpoints
   status <workflow-id|name> Print persisted workflow state as JSON
   metrics                   Print event-derived reliability metrics as JSON
   timeline <workflow-id|name> [--task <key>]
@@ -1219,6 +1223,55 @@ func cmdReport(args []string) int {
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "report: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
+func cmdGraph(args []string) int {
+	fs := flag.NewFlagSet("graph", flag.ContinueOnError)
+	format := fs.String("format", "mermaid", "mermaid or json")
+	ref := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		ref, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if ref == "" && fs.NArg() == 1 {
+		ref = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		ref = ""
+	}
+	if ref == "" || (*format != "mermaid" && *format != "json") {
+		fmt.Fprintln(os.Stderr, "usage: detent graph <workflow-id|name> [--format mermaid|json]")
+		return 2
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graph: %v\n", err)
+		return 1
+	}
+	varRoot := filepath.Join(root, "var")
+	id, err := state.ResolveWorkflowRef(varRoot, ref)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graph: %v\n", err)
+		return 1
+	}
+	st, err := state.NewStore(varRoot, id).Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graph: %v\n", err)
+		return 1
+	}
+	g := state.BuildGraph(st, provider.RedactAll)
+	if *format == "mermaid" {
+		fmt.Print(state.RenderGraphMermaid(g))
+		return 0
+	}
+	data, err := json.MarshalIndent(g, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graph: %v\n", err)
 		return 1
 	}
 	fmt.Println(string(data))
