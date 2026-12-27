@@ -488,6 +488,7 @@ make verify-macos    # macOS-only sandbox, workspace, process/TTY, and setup-scr
 make install-hooks   # repository-local Git hooks
 make install-skills  # idempotent Claude skill symlinks
 make install-config  # create local .env from .env.example when missing (0600)
+make dist VERSION=vX.Y.Z  # reproducible release archives and SHA256SUMS in dist/
 make verify-skills   # validate skills + symlinks
 make preflight       # build + fail-closed real-provider preflight
 make smoke           # opt-in read-only real-provider smoke tests (quota)
@@ -495,6 +496,28 @@ make verify-stacks   # opt-in macOS sandbox verification of the stack examples (
 make clean           # remove build outputs; preserve var/
 git diff --check
 ```
+
+### Installing a release archive
+
+Tagged releases (`vMAJOR.MINOR.PATCH`, built by `.github/workflows/release.yml`) publish one archive per target plus `SHA256SUMS`:
+
+| Target | Archive | Runtime support |
+| --- | --- | --- |
+| macOS arm64 / amd64 | `detent-<version>-darwin-<arch>.tar.gz` | Full, including the `sandbox-exec` verification sandbox |
+| Linux amd64 / arm64 | `detent-<version>-linux-<arch>.tar.gz` | Orchestration, state, mock and provider execution, reports; **no verification sandbox**, so real verification runs are unsupported |
+| Windows | none | Unsupported (the workspace layer needs POSIX `flock`) |
+
+Each archive holds `bin/detent` (static, `CGO_ENABLED=0`) and the tracked skill tree (`.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`), `README.md`, and `.env.example`, so skill discovery works from the unpacked directory without `DETENT_HOME`. The binary resolves symlinks before searching executable ancestors, so a link on `PATH` still finds its skills.
+
+```sh
+sh scripts/install.sh detent-v1.2.3-darwin-arm64.tar.gz "$HOME/.local/share/detent"   # checks SHA256SUMS beside the archive
+export PATH="$HOME/.local/share/detent/bin:$PATH"
+detent version                                   # detent v1.2.3 (go1.27.5 darwin/arm64)
+```
+
+`install.sh` verifies the archive against the `SHA256SUMS` beside it, unpacks it to `<prefix>/releases/<name>`, and atomically repoints `<prefix>/bin/detent`. Installing a newer archive is the upgrade path; earlier releases stay in `<prefix>/releases` for rollback (delete them manually). It writes only under the prefix and never edits shell or global configuration. Provider CLIs, authentication, and the trusted `.env` (copy `.env.example` into the Detent configuration directory) remain operator setup.
+
+Build archives locally with `make dist VERSION=v1.2.3` (`dist/`, gitignored). Builds use `-trimpath`, a fixed archive order, ownership and mode, and a timestamp from `SOURCE_DATE_EPOCH` (else the HEAD commit time), so the same source and Go toolchain produce byte-identical archives (`go test ./scripts/release` checks two consecutive builds on one host). Limitations: checksums protect against corruption and tampering only when `SHA256SUMS` is obtained over a trusted channel separate from the archive; archives are not signed or notarized and carry no provenance attestation; cross-host reproducibility is expected but not tested.
 
 - Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify` and, on macOS, `make verify-macos`. Deletion-only branch pushes skip verification, and pushes whose changed paths are all `.githooks/pre-push` or `scripts/pre-push.test.sh` run shell syntax checks and `make test-scripts` instead; every other push runs the full gates (see [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md)).
 - GitHub Actions runs `make verify-linux` (the complete platform-independent gate) on Ubuntu for every pull request, without provider credentials. macOS CI (`make verify-macos`) does not run on pull requests; start it on demand with `gh workflow run macos.yml --ref <branch>` (or the Actions tab), and it runs for release tags. Before merging, run `make verify-macos` locally on a Mac against the final pull request head and record the commit SHA in the pull request; for an allowlist-only diff (`.githooks/pre-push`, `scripts/pre-push.test.sh`), record the targeted `make test-scripts` result instead. See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for the verification split; optimizing workflow steps does not eliminate GitHub-hosted runner allocation delays. Live-provider `make smoke` verification is opt-in and never runs in CI.

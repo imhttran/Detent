@@ -41,6 +41,10 @@ check "macos.yml is on demand" grep -q '^  workflow_dispatch:' .github/workflows
 check "macos.yml runs for release tags" grep -q "tags: \['v\*'\]" .github/workflows/macos.yml
 check "macos.yml does not run on pull requests" sh -c '! grep -q "pull_request" .github/workflows/macos.yml'
 check "macos.yml runs make verify-macos" grep -q 'make verify-macos' .github/workflows/macos.yml
+check "release.yml runs only for v* tags" sh -c "grep -q \"tags: \\['v\\*'\\]\" .github/workflows/release.yml && ! grep -Eq 'pull_request|workflow_dispatch|branches:' .github/workflows/release.yml"
+check "release.yml verifies before building archives" sh -c "grep -n 'make verify-linux\|make dist' .github/workflows/release.yml | sort -t: -k1,1n | head -1 | grep -q verify-linux"
+check "release.yml publishes dist/* without force or auto-merge" sh -c "grep -Fq 'gh release create' .github/workflows/release.yml && ! grep -Eq -- '--force|--clobber|merge' .github/workflows/release.yml"
+check "Makefile defines dist target" grep -q '^dist:' Makefile
 check "no workflow tolerates failure" sh -c '! grep -rq continue-on-error .github/workflows'
 check "Makefile defines race-coverage target" grep -q '^race-coverage:' Makefile
 check "race-coverage runs tests once with race and coverage" grep -Fq '$(GO) test -race -coverprofile=build/coverage.out ./...' Makefile

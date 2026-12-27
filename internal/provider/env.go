@@ -47,6 +47,9 @@ func resolveConfigDirStrict() (string, configDirSource, error) {
 	if err != nil {
 		return "", configDirExecutable, nil
 	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
 	dir := filepath.Dir(exe)
 	for i := 0; i < 4; i++ {
 		marker := filepath.Join(dir, ".agents", "skills", "CONTRACT.md")

@@ -1,0 +1,50 @@
+#!/bin/sh
+# Builds two host-platform release archives and checks clean install, upgrade,
+# version output, skill discovery through the installed symlink, and checksum
+# tamper refusal.
+set -eu
+cd "$(dirname "$0")/.."
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+host="$(go env GOOS)/$(go env GOARCH)"
+plat=$(echo "$host" | tr / -)
+n=0
+ok() { n=$((n + 1)); echo "ok $n - $1"; }
+fail() { echo "not ok - $1" >&2; exit 1; }
+
+for v in v0.0.1 v0.0.2; do
+  go run ./scripts/release -version "$v" -out "$tmp/$v" -targets "$host" >/dev/null
+done
+
+prefix="$tmp/prefix"
+sh scripts/install.sh "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$prefix" >/dev/null
+"$prefix/bin/detent" version | grep -q '^detent v0.0.1 ' || fail "clean install version"
+ok "clean install reports v0.0.1"
+
+# Skill discovery must work from a target repository through the PATH symlink.
+# With no providers on PATH, `run` fails closed at preflight, which is only
+# reached after the bundled skills were located.
+mkdir "$tmp/target" "$tmp/cfg"
+/bin/cp -R examples/target-repo/. "$tmp/target/"
+(cd "$tmp/target" && git init -q && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -qm init)
+out=$(cd "$tmp/target" && env -i HOME="$tmp" PATH=/usr/bin:/bin DETENT_CONFIG_DIR="$tmp/cfg" "$prefix/bin/detent" run --request x 2>&1 || true)
+case "$out" in
+  *"cannot locate lifecycle skills"*) fail "installed binary cannot find bundled skills: $out" ;;
+  *"run failed: preflight"*) ;;
+  *) fail "unexpected run output: $out" ;;
+esac
+ok "installed binary finds bundled skills through the PATH symlink"
+
+sh scripts/install.sh "$tmp/v0.0.2/detent-v0.0.2-$plat.tar.gz" "$prefix" >/dev/null
+"$prefix/bin/detent" version | grep -q '^detent v0.0.2 ' || fail "upgrade version"
+[ -d "$prefix/releases/detent-v0.0.1-$plat" ] || fail "previous release removed"
+ok "upgrade switches to v0.0.2 and keeps v0.0.1 for rollback"
+
+sh scripts/install.sh "$tmp/v0.0.2/detent-v0.0.2-$plat.tar.gz" "$prefix" >/dev/null
+ok "reinstalling the same version is idempotent"
+
+printf x >> "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz"
+if sh scripts/install.sh "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$tmp/prefix2" >/dev/null 2>&1; then fail "tampered archive installed"; fi
+[ ! -e "$tmp/prefix2/bin/detent" ] || fail "tampered install left a binary"
+ok "tampered archive is refused"
