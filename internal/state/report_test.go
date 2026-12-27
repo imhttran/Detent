@@ -40,6 +40,9 @@ func TestBuildReport(t *testing.T) {
 	redact := func(s string) string { return strings.ReplaceAll(s, "SECRET", "[REDACTED]") }
 	for _, status := range []Status{StatusCompleted, StatusFailed, StatusStopped} {
 		st, ev := reportFixture(status)
+		// Names and providers recorded on events must be redacted too.
+		ev[0].Detail = map[string]any{"name": "n-SECRET"}
+		ev[1].Detail = map[string]any{"provider": "p-SECRET", "model": "m-SECRET"}
 		rep := BuildReport(st, ev, redact)
 		data, _ := json.Marshal(rep)
 		md := RenderMarkdown(rep)

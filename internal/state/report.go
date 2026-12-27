@@ -118,6 +118,17 @@ func escapeControl(s string) string {
 	return b.String()
 }
 
+func cleanKeys(in map[string]int, clean func(string) string) map[string]int {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]int, len(in))
+	for k, v := range in {
+		out[clean(k)] += v
+	}
+	return out
+}
+
 // BuildReport derives the report. redact is applied to every free-text field
 // before it is truncated.
 func BuildReport(st *State, events []Event, redact func(string) string) Report {
@@ -149,7 +160,11 @@ func BuildReport(st *State, events []Event, redact func(string) string) Report {
 		},
 	}
 	if len(m.WorkflowDetails) > 0 {
-		rep.Metrics.WorkflowSummary = m.WorkflowDetails[0]
+		ws := m.WorkflowDetails[0]
+		// Name and the provider/model keys come straight from event details.
+		ws.Name = rep.Workflow.Name
+		ws.Providers, ws.Models = cleanKeys(ws.Providers, text), cleanKeys(ws.Models, text)
+		rep.Metrics.WorkflowSummary = ws
 	}
 	if st.Issue != nil {
 		rep.Workflow.Issue = st.Issue.RefString()
