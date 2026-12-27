@@ -14,7 +14,7 @@ Single authoritative instruction source for coding agents working on Detent. `CL
 
 ## 2. Go conventions
 
-- Toolchain pinned in `go.mod` (verified locally with Go 1.27.4); standard library first; no third-party dependency without justification and approval.
+- Toolchain pinned in `go.mod` (verified locally with Go 1.27.5); standard library first; no third-party dependency without justification and approval.
 - Layout: `internal/<feature>` with tests beside code. Introduce abstractions only where they provide measurable value (for example deterministic testing or provider substitution).
 - Format with `make format` (or `gofmt`); do not hand-format. Comments explain non-obvious intent only. Validate input at trust boundaries (CLI/operator input, `detent.json`, agent JSON, process arguments) and fail with actionable errors. No unused code, commented-out code, or placeholders.
 - Preserve deny-by-default execution policies. Verification commands come from explicit argv configuration and run without a shell under the sandbox; never replace restrictions with unrestricted shell execution. Preserve sandbox confinement, allowlisted provider environments, secret redaction, and policy/verification gates.
