@@ -1,0 +1,8 @@
+{
+    "verification": {
+        "verify": ["go", "test", "./..."],
+        "verify_all": ["go", "test", "-count=1", "./..."]
+    },
+    "authorized_write_scopes": ["calc.go", "calc_test.go"],
+    "protected_paths": ["go.mod"]
+}
