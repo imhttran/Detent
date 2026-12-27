@@ -43,6 +43,9 @@ func TestBuildReport(t *testing.T) {
 		// Names and providers recorded on events must be redacted too.
 		ev[0].Detail = map[string]any{"name": "n-SECRET"}
 		ev[1].Detail = map[string]any{"provider": "p-SECRET", "model": "m-SECRET"}
+		ev = append(ev, Event{Seq: 20, Time: ev[0].Time, Type: EventUsage, Task: "impl", Attempt: 1, Detail: map[string]any{
+			"provider": "p-SECRET", "model": "m-SECRET\u202e", "input_tokens": float64(5), "cost_kind": "unavailable",
+		}})
 		rep := BuildReport(st, ev, redact)
 		data, _ := json.Marshal(rep)
 		md := RenderMarkdown(rep)

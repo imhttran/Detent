@@ -767,3 +767,40 @@ func summarizePlan(specs []state.TaskSpec) string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// emitUsage records only what the provider reported. Cost is "reported" when the
+// provider gave one, "estimated" when configured rates price the reported
+// tokens, and otherwise "unavailable"; nothing is invented. The usage is
+// attributed to the provider and model that ran this attempt, which differs
+// from the primary after a fallback.
+func (s *session) emitUsage(taskKey string, info attemptInfo, res attemptResult) {
+	u := res.usage
+	provName, model := info.provider, info.model
+	if res.provider != "" {
+		provName = res.provider
+	}
+	if res.model != "" {
+		model = res.model
+	}
+	if u.Mixed {
+		model = provider.UsageModelMixed // never charge other models' tokens to the selected one
+	}
+	detail := map[string]any{"provider": provName, "model": model, "plan_revision": info.revision, "usage_source": u.Source, "cost_kind": "unavailable"}
+	if u.ID != "" {
+		detail["usage_id"] = u.ID
+	}
+	for key, v := range map[string]*int64{
+		"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens,
+		"cache_creation_input_tokens": u.CacheCreationInputTokens, "cache_read_input_tokens": u.CacheReadInputTokens,
+	} {
+		if v != nil {
+			detail[key] = *v
+		}
+	}
+	if u.CostUSD != nil {
+		detail["cost_usd"], detail["cost_kind"] = *u.CostUSD, "reported"
+	} else if cost, ok := s.e.Config.EstimateCost(model, *u); ok {
+		detail["cost_usd"], detail["cost_kind"], detail["pricing_model"] = cost, "estimated", model
+	}
+	s.emit(state.ActorEngine, taskKey, info.attempt, state.EventUsage, "reported", info.origin, detail)
+}

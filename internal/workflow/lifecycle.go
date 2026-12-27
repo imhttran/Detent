@@ -851,6 +851,7 @@ type attemptResult struct {
 	finishedAt    time.Time     // execution boundary captured before the batch barrier
 	prompt        *PromptReport // emitted when the result is processed so parallel tasks log in order
 	resp          *provider.Response
+	usage         *provider.Usage // reported even when the attempt then fails
 	perr          *provider.Error
 	fatalErr      error
 	canceled      bool
@@ -1281,6 +1282,13 @@ func (s *session) executeBatch(ctx context.Context, infos []attemptInfo, tasks [
 		s.emitAt(results[i].finishedAt, state.ActorEngine, infos[i].key, infos[i].attempt, state.EventTaskExecutionEnded, "finished", infos[i].origin, map[string]any{
 			"plan_revision": infos[i].revision,
 		})
+	}
+	// The provider has already spent these tokens, so record them here: results
+	// can be dropped unprocessed by cancellation, a terminal failure, or a replan.
+	for i := range infos {
+		if results[i].usage != nil {
+			s.emitUsage(infos[i].key, infos[i], results[i])
+		}
 	}
 	return results
 }

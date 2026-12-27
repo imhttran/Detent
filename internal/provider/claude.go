@@ -300,6 +300,7 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 		RawStdout: redactedOut,
 		RawStderr: redactedErr,
 	}
+	resp.Usage = parseUsage(redactedOut) // tokens are spent even when the task then fails
 	if req.OutputDir != "" {
 		stdoutPath, stderrPath, werr := writeRawOutput(req.OutputDir, req.TaskKey, req.Revision, req.Attempt, profile, redactedOut, redactedErr)
 		if werr != nil {

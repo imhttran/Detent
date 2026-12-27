@@ -72,6 +72,9 @@ type Config struct {
 	// SkillOverrides and TaskOverrides select profiles for matching tasks.
 	SkillOverrides map[string]RouteOverride
 	TaskOverrides  map[string]RouteOverride
+	// Pricing holds operator-configured per-model rates used only to estimate
+	// cost when a provider reports tokens but no cost.
+	Pricing map[string]Price
 }
 
 // RoleBinding is the provider identity and model bound to an execution role or
@@ -387,6 +390,7 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 	profilesSetting := resolveSetting("DETENT_PROVIDER_PROFILES", "", dotenv, "")
 	skillOverridesSetting := resolveSetting("DETENT_SKILL_OVERRIDES", "", dotenv, "")
 	taskOverridesSetting := resolveSetting("DETENT_TASK_OVERRIDES", "", dotenv, "")
+	pricingSetting := resolveSetting("DETENT_MODEL_PRICING", "", dotenv, "")
 	fallbackEnabledOverride := ""
 	if opts.Overrides.FallbackEnabled != nil {
 		fallbackEnabledOverride = strconv.FormatBool(*opts.Overrides.FallbackEnabled)
@@ -455,6 +459,11 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		return Config{}, fmt.Errorf("config: DETENT_TASK_OVERRIDES (%s): %w", taskOverridesSetting.describe(), err)
 	}
 
+	pricing, err := parsePricingSetting(pricingSetting.value)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: DETENT_MODEL_PRICING (%s): %w", pricingSetting.describe(), err)
+	}
+
 	timeout := DefaultTaskTimeout
 	if timeoutSetting.value != "" {
 		if d, err := time.ParseDuration(timeoutSetting.value); err == nil && d > 0 {
@@ -502,6 +511,7 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		Profiles:         profiles,
 		SkillOverrides:   skillOverrides,
 		TaskOverrides:    taskOverrides,
+		Pricing:          pricing,
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
