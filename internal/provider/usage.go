@@ -19,14 +19,21 @@ type Usage struct {
 	OutputTokens             *int64
 	CacheCreationInputTokens *int64
 	CacheReadInputTokens     *int64
+	// Mixed is true when the invocation used more than one model. The token
+	// counts and cost then cover all of them and belong to none in particular.
+	Mixed bool
 	// CostUSD is the cost the provider itself reported. For a subscription
 	// login it is an API-equivalent figure, not a charge.
 	CostUSD *float64
 }
 
+// UsageModelMixed labels usage that spans several models.
+const UsageModelMixed = "multiple"
+
 type usageEnvelope struct {
-	UUID         string   `json:"uuid"`
-	TotalCostUSD *float64 `json:"total_cost_usd"`
+	UUID         string                     `json:"uuid"`
+	ModelUsage   map[string]json.RawMessage `json:"modelUsage"`
+	TotalCostUSD *float64                   `json:"total_cost_usd"`
 	Usage        *struct {
 		Input         *int64 `json:"input_tokens"`
 		Output        *int64 `json:"output_tokens"`
@@ -43,7 +50,7 @@ func parseUsage(stdout string) *Usage {
 	if json.Unmarshal([]byte(stdout), &env) != nil {
 		return nil
 	}
-	u := &Usage{Source: UsageSourceClaudeJSON, ID: env.UUID}
+	u := &Usage{Source: UsageSourceClaudeJSON, ID: env.UUID, Mixed: len(env.ModelUsage) > 1}
 	if env.Usage != nil {
 		u.InputTokens, u.OutputTokens = nonNegative(env.Usage.Input), nonNegative(env.Usage.Output)
 		u.CacheCreationInputTokens, u.CacheReadInputTokens = nonNegative(env.Usage.CacheCreation), nonNegative(env.Usage.CacheRead)
@@ -74,11 +81,11 @@ type Price struct {
 }
 
 // EstimateCost prices reported tokens with the configured rate for model. It
-// reports false unless at least one token field was reported and every
+// reports false for mixed-model usage, and unless at least one token field was reported and every
 // reported token field has a configured rate.
 func (c Config) EstimateCost(model string, u Usage) (float64, bool) {
 	p, ok := c.Pricing[model]
-	if !ok {
+	if !ok || u.Mixed { // one model's rates cannot price another model's tokens
 		return 0, false
 	}
 	var total float64

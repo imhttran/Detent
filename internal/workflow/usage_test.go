@@ -85,3 +85,32 @@ func TestUsageRecordedWhenBatchIsCanceled(t *testing.T) {
 		t.Fatalf("usage events for the canceled attempt = %d, want 1", got)
 	}
 }
+
+func TestMixedModelUsageIsLabeledAndNotEstimated(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	base := standardHandler(standardPlan(2, 2))
+	tokens := int64(1_000_000)
+	prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
+		resp, err := base(ctx, req)
+		if req.Skill == "requirements" {
+			resp.Usage = &provider.Usage{Source: provider.UsageSourceClaudeJSON, ID: "r-mixed", InputTokens: &tokens, Mixed: true}
+		}
+		return resp, err
+	}}
+	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: false}, false)
+	rate := 3.0
+	eng.Config.Pricing = map[string]provider.Price{"mock-model": {InputPerMTok: &rate}}
+	res, _ := eng.Run(context.Background(), mockRunOptions(varRoot))
+	events := readEvents(t, varRoot, res.ID)
+	for _, e := range events {
+		if e.Type == state.EventUsage {
+			if e.Detail["model"] != provider.UsageModelMixed || e.Detail["cost_kind"] != "unavailable" || e.Detail["cost_usd"] != nil {
+				t.Fatalf("mixed usage = %v", e.Detail)
+			}
+		}
+	}
+	if g := state.ComputeMetrics(events).Usage.ByProviderModel["mock/multiple"]; g == nil || g.InputTokens != 1_000_000 {
+		t.Fatalf("by_provider_model = %+v", state.ComputeMetrics(events).Usage.ByProviderModel)
+	}
+}

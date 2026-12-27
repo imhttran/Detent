@@ -87,3 +87,23 @@ func TestClaudeReportsUsageOnSuccessAndFailure(t *testing.T) {
 		t.Fatalf("missing usage = %+v, %v", resp.Usage, err)
 	}
 }
+
+func TestMixedModelUsageIsNotPriced(t *testing.T) {
+	u := parseUsage(`{"modelUsage":{"claude-sonnet-test":{},"claude-haiku-test":{}},"usage":{"input_tokens":10}}`)
+	if u == nil || !u.Mixed {
+		t.Fatalf("two models must be mixed: %+v", u)
+	}
+	if one := parseUsage(`{"modelUsage":{"claude-sonnet-test":{}},"usage":{"input_tokens":10}}`); one == nil || one.Mixed {
+		t.Fatalf("one model is not mixed: %+v", one)
+	}
+	rate := 3.0
+	cfg := Config{Pricing: map[string]Price{"claude-sonnet-test": {InputPerMTok: &rate}}}
+	if _, ok := cfg.EstimateCost("claude-sonnet-test", *u); ok {
+		t.Fatal("mixed usage was priced at one model's rates")
+	}
+	// A reported invocation-level cost is still the provider's own figure.
+	u = parseUsage(`{"modelUsage":{"a":{},"b":{}},"total_cost_usd":1.5}`)
+	if u == nil || !u.Mixed || *u.CostUSD != 1.5 {
+		t.Fatalf("mixed reported cost = %+v", u)
+	}
+}

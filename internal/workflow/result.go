@@ -782,6 +782,9 @@ func (s *session) emitUsage(taskKey string, info attemptInfo, res attemptResult)
 	if res.model != "" {
 		model = res.model
 	}
+	if u.Mixed {
+		model = provider.UsageModelMixed // never charge other models' tokens to the selected one
+	}
 	detail := map[string]any{"provider": provName, "model": model, "plan_revision": info.revision, "usage_source": u.Source, "cost_kind": "unavailable"}
 	if u.ID != "" {
 		detail["usage_id"] = u.ID
