@@ -57,3 +57,31 @@ func TestUsageEventsRecordOnlyWhatProviderReported(t *testing.T) {
 		t.Fatalf("metrics usage = %+v", u)
 	}
 }
+
+// A canceled workflow never processes its batch results, but the provider already
+// spent the tokens.
+func TestUsageRecordedWhenBatchIsCanceled(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	base := standardHandler(standardPlan(2, 2))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tokens := int64(42)
+	prov := &scriptedProvider{fn: func(c context.Context, req provider.Request) (provider.Response, error) {
+		resp, err := base(c, req)
+		resp.Usage = &provider.Usage{Source: provider.UsageSourceClaudeJSON, ID: "r-" + req.Skill, InputTokens: &tokens}
+		cancel() // the run is canceled while this attempt's result is in flight
+		return resp, err
+	}}
+	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
+	res, _ := eng.Run(ctx, mockRunOptions(varRoot))
+	var got int
+	for _, e := range readEvents(t, varRoot, res.ID) {
+		if e.Type == state.EventUsage && e.Task == "requirements" {
+			got++
+		}
+	}
+	if got != 1 {
+		t.Fatalf("usage events for the canceled attempt = %d, want 1", got)
+	}
+}

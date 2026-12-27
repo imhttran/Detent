@@ -1283,5 +1283,12 @@ func (s *session) executeBatch(ctx context.Context, infos []attemptInfo, tasks [
 			"plan_revision": infos[i].revision,
 		})
 	}
+	// The provider has already spent these tokens, so record them here: results
+	// can be dropped unprocessed by cancellation, a terminal failure, or a replan.
+	for i := range infos {
+		if results[i].usage != nil {
+			s.emitUsage(infos[i].key, infos[i], results[i])
+		}
+	}
 	return results
 }

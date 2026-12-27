@@ -179,9 +179,6 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 			"bytes": res.prompt.Bytes, "truncated": res.prompt.Truncated, "omitted_artifacts": res.prompt.Omitted,
 		})
 	}
-	if res.usage != nil {
-		s.emitUsage(task.Spec.Key, info, res)
-	}
 	if res.provider != "" {
 		info.provider = res.provider
 	}
