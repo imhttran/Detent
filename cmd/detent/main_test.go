@@ -525,6 +525,45 @@ func TestTimelineCommand(t *testing.T) {
 	}
 }
 
+func TestReportCommand(t *testing.T) {
+	t.Setenv("DETENT_CONFIG_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Chdir(root)
+	seedPendingDesign(t, root, "wf-report")
+	appendStartEvent(t, filepath.Join(root, "var"), "wf-report", "")
+
+	out, errOut, code := captureOutput(t, func() int { return run([]string{"report", "wf-report", "--format", "json"}) })
+	var rep state.Report
+	if err := json.Unmarshal([]byte(out), &rep); code != 0 || err != nil || rep.Workflow.ID != "wf-report" {
+		t.Fatalf("json code=%d err=%v stderr=%s out=%s", code, err, errOut, out)
+	}
+	out, _, code = captureOutput(t, func() int { return run([]string{"report", "wf-report"}) })
+	if code != 0 || !strings.HasPrefix(out, "# Workflow report: wf-report") {
+		t.Fatalf("markdown code=%d out=%s", code, out)
+	}
+	// An unprefixed provider key in the environment must not reach either format.
+	t.Setenv("OLLAMA_API_KEY", "plainsecretvalue123")
+	st, err := state.NewStore(filepath.Join(root, "var"), "wf-report").Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Request, st.Name = "use plainsecretvalue123", "n-plainsecretvalue123"
+	if err := state.NewStore(filepath.Join(root, "var"), "wf-report").Save(st); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"markdown", "json"} {
+		out, _, code := captureOutput(t, func() int { return run([]string{"report", "wf-report", "--format", format}) })
+		if code != 0 || strings.Contains(out, "plainsecretvalue123") || !strings.Contains(out, "REDACTED") {
+			t.Fatalf("%s code=%d out=%s", format, code, out)
+		}
+	}
+	for _, args := range [][]string{{"report"}, {"report", "wf-report", "--format", "xml"}} {
+		if _, _, code := captureOutput(t, func() int { return run(args) }); code != 2 {
+			t.Fatalf("%v exit code = %d", args, code)
+		}
+	}
+}
+
 func TestReportOutcomeFailurePrintsRecovery(t *testing.T) {
 	r, w, _ := os.Pipe()
 	old := os.Stderr

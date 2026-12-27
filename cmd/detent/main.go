@@ -106,6 +106,8 @@ func run(args []string) int {
 		return cmdMetrics(rest)
 	case "timeline":
 		return cmdTimeline(rest)
+	case "report":
+		return cmdReport(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		usage(os.Stderr)
@@ -132,6 +134,8 @@ Commands:
   reject <workflow-id|name> --kind <design|plan|task|release> --revision <n> --subject-hash <hash> --token <token> --feedback <text> [--task <key>]
   answer <workflow-id|name> --revision <n> --task <key> --round <n> --token <token> --answer <question-id>=<answer>...
   apply <workflow-id|name>  Apply the approved workspace diff to the repository (never commits)
+  report <workflow-id|name> [--format markdown|json]
+                            Print a portable per-workflow report (mapping, approvals, verification, outcome, metrics, limitations)
   status <workflow-id|name> Print persisted workflow state as JSON
   metrics                   Print event-derived reliability metrics as JSON
   timeline <workflow-id|name> [--task <key>]
@@ -1161,6 +1165,60 @@ func cmdTimeline(args []string) int {
 	data, err := json.MarshalIndent(state.Timeline(events, *task, redact), "", "  ")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "timeline: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(data))
+	return 0
+}
+
+func cmdReport(args []string) int {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	format := fs.String("format", "markdown", "markdown or json")
+	ref := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		ref, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if ref == "" && fs.NArg() == 1 {
+		ref = fs.Arg(0)
+	} else if fs.NArg() != 0 {
+		ref = ""
+	}
+	if ref == "" || (*format != "markdown" && *format != "json") {
+		fmt.Fprintln(os.Stderr, "usage: detent report <workflow-id|name> [--format markdown|json]")
+		return 2
+	}
+	root, err := repoRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "report: %v\n", err)
+		return 1
+	}
+	varRoot := filepath.Join(root, "var")
+	id, err := state.ResolveWorkflowRef(varRoot, ref)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "report: %v\n", err)
+		return 1
+	}
+	st, err := state.NewStore(varRoot, id).Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "report: %v\n", err)
+		return 1
+	}
+	events, err := state.ReadEvents(filepath.Join(varRoot, "workflows", id, "events.jsonl"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "report: %v\n", err)
+		return 1
+	}
+	rep := state.BuildReport(st, events, provider.RedactAll)
+	if *format == "markdown" {
+		fmt.Print(state.RenderMarkdown(rep))
+		return 0
+	}
+	data, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "report: %v\n", err)
 		return 1
 	}
 	fmt.Println(string(data))
