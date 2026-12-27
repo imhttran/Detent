@@ -174,6 +174,11 @@ func tamperViolations(res attemptResult) []workspace.PolicyViolation {
 
 func (s *session) processAttemptResult(ctx context.Context, task *state.TaskState, info attemptInfo, res attemptResult) error {
 	s.st.IgnoreBefore = nil
+	if res.prompt != nil {
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPrompt, "built", info.origin, map[string]any{
+			"bytes": res.prompt.Bytes, "truncated": res.prompt.Truncated, "omitted_artifacts": res.prompt.Omitted,
+		})
+	}
 	if res.provider != "" {
 		info.provider = res.provider
 	}

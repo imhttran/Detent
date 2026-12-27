@@ -160,6 +160,8 @@ func (s *scn) golden(name string) {
 	s.compare(name, b.String())
 }
 
+var promptBytes = regexp.MustCompile(`"bytes":\d+`)
+
 func (s *scn) normalize(text string) string {
 	for _, p := range []string{s.repo, s.varRoot} {
 		if resolved, err := filepath.EvalSymlinks(p); err == nil {
@@ -169,6 +171,8 @@ func (s *scn) normalize(text string) string {
 	}
 	text = strings.ReplaceAll(text, s.id, "<id>")
 	text = runtimePath.ReplaceAllString(text, "<path>")
+	// Prompt size follows skill text and workspace contents, not engine behavior.
+	text = promptBytes.ReplaceAllString(text, `"bytes":"<n>"`)
 	return hexRun.ReplaceAllString(text, "<hex>")
 }
 
