@@ -47,14 +47,15 @@ verify-build: ## Verify all packages build
 	$(GO) build -o /dev/null ./...
 
 # One combined race+coverage Go test pass runs the full suite for both gates.
-verify-linux: ## Run the complete platform-independent verification gate (Ubuntu CI)
+verify-linux: ## Run the complete platform-independent verification gate (Ubuntu CI, plus Linux sandbox integration on Linux)
 	$(MAKE) verify-skills
 	$(MAKE) test-scripts
 	$(MAKE) lint
 	$(MAKE) race-coverage
 	$(MAKE) verify-build
+	@if [ "$(HOST_OS)" = "Linux" ]; then RUN_SANDBOX_VERIFY=1 $(GO) test -count=1 -v ./internal/workspace -run '^Test(Linux)?Sandbox'; fi
 
-verify-macos: ## Run macOS-specific verification (requires macOS with sandbox-exec)
+verify-macos: ## Run macOS-specific verification (requires macOS with Seatbelt sandbox-exec)
 	@if [ "$(HOST_OS)" != "Darwin" ]; then \
 		printf 'verify-macos: unsupported platform %s; requires macOS (Darwin).\n' "$(HOST_OS)" >&2; \
 		exit 1; \
@@ -105,7 +106,7 @@ preflight: ## Build and run fail-closed provider/sandbox preflight (requires pro
 	$(MAKE) build
 	$(BINARY) preflight
 
-verify-stacks: ## Run opt-in macOS sandbox verification of the Go/Java/Rust/Python target examples (needs local toolchains)
+verify-stacks: ## Run opt-in sandbox verification of the Go/Java/Rust/Python target examples (needs local toolchains)
 	RUN_STACK_VERIFY=1 $(GO) test -count=1 -v ./internal/config -run '^TestStackExamplesInSandbox$$'
 
 smoke: ## Run opt-in read-only real-provider smoke tests (consumes provider quota)

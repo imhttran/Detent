@@ -5,12 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/imhttran/Detent/internal/state"
+	"github.com/imhttran/Detent/internal/workspace"
 )
 
 // TestStandaloneCLIWorkflowExample drives the standalone CLI against a copy of
@@ -18,11 +18,8 @@ import (
 // It exercises configuration loading, bundled skill discovery, approvals,
 // retry/rollback, verification, isolation, application, events, and metrics.
 func TestStandaloneCLIWorkflowExample(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("real verification sandbox requires macOS sandbox-exec")
-	}
-	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
-		t.Skip("macOS sandbox-exec not available")
+	if err := workspace.SandboxSupported(); err != nil {
+		t.Skipf("real verification sandbox unavailable: %v", err)
 	}
 	detentRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
@@ -237,11 +234,8 @@ func TestStandaloneCLIWorkflowExample(t *testing.T) {
 // offline GitHub issue mock and authorized issue updates using the mock
 // provider and real macOS verification sandbox.
 func TestStandaloneCLIGitHubIssueMockExample(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("real verification sandbox requires macOS sandbox-exec")
-	}
-	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
-		t.Skip("macOS sandbox-exec not available")
+	if err := workspace.SandboxSupported(); err != nil {
+		t.Skipf("real verification sandbox unavailable: %v", err)
 	}
 	detentRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
