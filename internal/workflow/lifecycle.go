@@ -49,6 +49,7 @@ type Engine struct {
 	Config              provider.Config
 	Runner              workspace.Runner
 	Issues              github.Tracker
+	Pulls               github.PullRequestClient
 	Clock               func() time.Time
 	Prompter            Prompter
 	ProviderFor         ProviderFactory

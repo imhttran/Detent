@@ -345,6 +345,55 @@ func TestStandaloneCLIGitHubIssueMockExample(t *testing.T) {
 	if !hasWorkflowEvent(events, state.EventWorkflowCompleted, "completed") {
 		t.Fatalf("missing workflow completion event")
 	}
+	if code := run([]string{"apply", id}); code != 0 {
+		t.Fatalf("apply exit code = %d", code)
+	}
+	previewOut, previewErr, previewCode := captureOutput(t, func() int {
+		return run([]string{"pr", id, "--base", "main"})
+	})
+	if previewCode != 0 || previewErr != "" {
+		t.Fatalf("pr preview: code=%d stderr=%q", previewCode, previewErr)
+	}
+	idx := strings.Index(previewOut, "subject=")
+	if idx < 0 {
+		t.Fatalf("pr preview did not print subject hash: %q", previewOut)
+	}
+	subject := strings.Fields(previewOut[idx+len("subject="):])[0]
+	prOut, prErr, prCode := captureOutput(t, func() int {
+		return run([]string{"pr", id, "--base", "main", "--approve", "--subject-hash", subject})
+	})
+	if prCode != 0 || prErr != "" || !strings.Contains(prOut, "created pull request #1: https://github.com/imhttran/Detent/pull/1") {
+		t.Fatalf("pr approve: code=%d stdout=%q stderr=%q", prCode, prOut, prErr)
+	}
+	st = loadWorkflow(t, varRoot, id)
+	if st.PullRequest == nil || st.PullRequest.Number != 1 || st.PullRequest.Repository != "imhttran/Detent" || st.PullRequest.HeadSHA == "" {
+		t.Fatalf("linked pull request = %+v", st.PullRequest)
+	}
+	if !hasWorkflowEvent(readWorkflowEvents(t, varRoot, id), state.EventPullRequest, "created") {
+		t.Fatalf("missing pull_request created event")
+	}
+	statusMock := filepath.Join(t.TempDir(), "github-pr-status-mock.json")
+	if err := os.WriteFile(statusMock, []byte(`{
+		"issue": {"repository": "imhttran/Detent", "number": 15, "title": "Integrate GitHub Issues"},
+		"pull_requests": [{
+			"number": 1,
+			"title": "Detent workflow `+id+`",
+			"state": "open",
+			"head_branch": "detent/`+id+`",
+			"base_branch": "main",
+			"head_sha": "`+st.PullRequest.HeadSHA+`",
+			"check_runs": [{"name": "unit", "status": "completed", "conclusion": "success"}],
+			"reviews": [{"author": "alice", "state": "APPROVED"}]
+		}]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statusOut, statusErr, statusCode := captureOutput(t, func() int {
+		return run([]string{"pr-status", id, "--github-mock", statusMock})
+	})
+	if statusCode != 0 || statusErr != "" || !strings.Contains(statusOut, `"checks"`) || !strings.Contains(statusOut, `"state": "success"`) || !strings.Contains(statusOut, `"approved": 1`) {
+		t.Fatalf("pr-status: code=%d stdout=%q stderr=%q", statusCode, statusOut, statusErr)
+	}
 }
 
 func approvePendingCLI(t *testing.T, varRoot, id, kind string) {

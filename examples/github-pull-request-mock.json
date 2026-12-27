@@ -1,0 +1,38 @@
+{
+  "issue": {
+    "repository": "imhttran/Detent",
+    "number": 15,
+    "title": "Integrate GitHub Issues",
+    "body": "Allow an issue to be used as workflow input and publish authorized progress/results.",
+    "state": "open"
+  },
+  "pull_requests": [
+    {
+      "number": 1,
+      "title": "Detent workflow example",
+      "state": "open",
+      "head_branch": "detent/example",
+      "base_branch": "main",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "check_runs": [
+        {
+          "name": "unit",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ],
+      "statuses": [
+        {
+          "context": "ci/lint",
+          "state": "success"
+        }
+      ],
+      "reviews": [
+        {
+          "author": "operator",
+          "state": "APPROVED"
+        }
+      ]
+    }
+  ]
+}

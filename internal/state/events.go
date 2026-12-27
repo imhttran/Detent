@@ -33,6 +33,7 @@ const (
 	EventReplan            = "replan"
 	EventIssueLinked       = "issue_linked"
 	EventIssueUpdate       = "issue_update"
+	EventPullRequest       = "pull_request"
 )
 
 const (

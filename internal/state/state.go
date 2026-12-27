@@ -45,10 +45,11 @@ const (
 )
 
 const (
-	ApprovalDesign  = "design"
-	ApprovalPlan    = "plan"
-	ApprovalTask    = "task"
-	ApprovalRelease = "release"
+	ApprovalDesign      = "design"
+	ApprovalPlan        = "plan"
+	ApprovalTask        = "task"
+	ApprovalRelease     = "release"
+	ApprovalPullRequest = "pull_request"
 )
 
 const (
@@ -129,6 +130,25 @@ type IssueLink struct {
 // RefString returns owner/repo#number.
 func (l IssueLink) RefString() string {
 	return l.Repository + "#" + strconv.Itoa(l.Number)
+}
+
+// PullRequestLink binds an applied workflow to its delivered GitHub pull
+// request. Number is zero while branch/PR delivery is still in progress.
+type PullRequestLink struct {
+	Repository  string    `json:"repository"`
+	Number      int       `json:"number,omitempty"`
+	URL         string    `json:"url,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	State       string    `json:"state,omitempty"`
+	BaseBranch  string    `json:"base_branch"`
+	HeadBranch  string    `json:"head_branch"`
+	BaseSHA     string    `json:"base_sha,omitempty"`
+	HeadSHA     string    `json:"head_sha,omitempty"`
+	SubjectHash string    `json:"subject_hash"`
+	Error       string    `json:"error,omitempty"`
+	Attempts    int       `json:"attempts,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // IssueUpdate records one idempotent progress or result update attempt.
@@ -216,17 +236,18 @@ type State struct {
 	PlanUpstream          map[string]string    `json:"plan_upstream,omitempty"`
 	CandidatePlan         []TaskSpec           `json:"candidate_plan,omitempty"`
 	// ReusableTasks holds completed tasks a replan may carry forward.
-	ReusableTasks  []TaskState     `json:"reusable_tasks,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
-	Tasks          []TaskState     `json:"tasks"`
-	Approvals      []Approval      `json:"approvals"`
-	Clarifications []Clarification `json:"clarifications"`
-	Artifacts      []ArtifactRef   `json:"artifacts"`
-	Pending        *Pending        `json:"pending,omitempty"`
-	Faults         []FaultSpec     `json:"faults,omitempty"`
-	Issue          *IssueLink      `json:"issue,omitempty"`
-	IssueUpdates   []IssueUpdate   `json:"issue_updates,omitempty"`
+	ReusableTasks  []TaskState      `json:"reusable_tasks,omitempty"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
+	Tasks          []TaskState      `json:"tasks"`
+	Approvals      []Approval       `json:"approvals"`
+	Clarifications []Clarification  `json:"clarifications"`
+	Artifacts      []ArtifactRef    `json:"artifacts"`
+	Pending        *Pending         `json:"pending,omitempty"`
+	Faults         []FaultSpec      `json:"faults,omitempty"`
+	Issue          *IssueLink       `json:"issue,omitempty"`
+	IssueUpdates   []IssueUpdate    `json:"issue_updates,omitempty"`
+	PullRequest    *PullRequestLink `json:"pull_request,omitempty"`
 }
 
 func NewState(id, request, provider, origin string, now time.Time) *State {
