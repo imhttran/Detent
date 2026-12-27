@@ -11,7 +11,7 @@ Detent was extracted from its previous monorepo into a standalone Go project:
 3. Added `detent.json` target configuration for verification commands, reports, authorized write scopes, extra protected paths, and brownfield paths.
 4. Removed monorepo-specific module paths, verification commands, report paths, workflow scenarios, write scopes, and source repository references.
 5. Generalized verification, infrastructure-failure classification, brownfield detection, policy checks, and prompts to be target-agnostic.
-6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the macOS verification sandbox.
+6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the macOS verification sandbox. Added Go, Java, Rust, and Python `detent.json` examples under `examples/stacks` with deterministic config checks and an opt-in macOS sandbox test (`make verify-stacks`); Rust is unvalidated where the toolchain is not on the sandbox PATH.
 7. Established standalone Makefile, CI, `.gitignore`, `.editorconfig`, hooks, skills, and consolidated documentation.
 
 ## 1a. Engine simplification (issue #9)

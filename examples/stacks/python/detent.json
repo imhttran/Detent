@@ -1,0 +1,7 @@
+{
+    "verification": {
+        "verify": ["python3", "-B", "-m", "unittest"],
+        "verify_all": ["python3", "-B", "-m", "unittest", "discover", "-v"]
+    },
+    "authorized_write_scopes": ["calc.py", "test_calc.py"]
+}

@@ -1,0 +1,7 @@
+{
+    "verification": {
+        "verify": ["java", "-ea", "Calc.java"],
+        "verify_all": ["java", "-ea", "Calc.java"]
+    },
+    "authorized_write_scopes": ["Calc.java"]
+}

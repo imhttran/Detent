@@ -1,0 +1,8 @@
+{
+    "verification": {
+        "verify": ["cargo", "test", "--offline", "--quiet"],
+        "verify_all": ["cargo", "test", "--offline"]
+    },
+    "authorized_write_scopes": ["src/"],
+    "protected_paths": ["Cargo.toml"]
+}
