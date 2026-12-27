@@ -178,10 +178,10 @@ func BuildReport(st *State, events []Event, redact func(string) string) Report {
 			Status: string(t.Status), ResultStatus: t.ResultStatus, Attempts: t.Attempts, Origin: t.Origin,
 			Provider: t.Provider, Model: t.Model, Summary: text(t.Summary), Error: text(t.LastError), Findings: len(t.Findings),
 		}
-		for _, a := range st.Artifacts {
-			if a.Task == t.Spec.Key && a.Revision == t.Revision {
-				rt.Artifacts = append(rt.Artifacts, ReportArtifact{Name: a.Name, Attempt: a.Attempt, Path: a.Path, Digest: a.Digest, Size: a.Size})
-			}
+		// Reused tasks advance their revision without rewriting artifacts, so
+		// resolve across revisions up to the task's own.
+		for _, a := range st.LatestArtifacts(t.Spec.Key, t.Revision) {
+			rt.Artifacts = append(rt.Artifacts, ReportArtifact{Name: a.Name, Attempt: a.Attempt, Path: a.Path, Digest: a.Digest, Size: a.Size})
 		}
 		rep.Tasks = append(rep.Tasks, rt)
 		switch t.Status {

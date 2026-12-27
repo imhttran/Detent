@@ -88,6 +88,16 @@ func withWorkflow(events []Event, id string) []Event {
 	return out
 }
 
+func TestReportIncludesReusedTaskArtifacts(t *testing.T) {
+	st, ev := reportFixture(StatusCompleted)
+	st.PlanRevision = 2
+	st.Tasks[1].Revision = 2 // reused: revision advanced, artifact still stored under r1
+	rep := BuildReport(st, ev, func(s string) string { return s })
+	if got := rep.Tasks[1].Artifacts; len(got) != 1 || got[0].Path != "artifacts/r1/impl/a1/result.json" {
+		t.Fatalf("reused task artifacts = %+v", got)
+	}
+}
+
 func TestReportNeutralizesMarkupAndControl(t *testing.T) {
 	st, ev := reportFixture(StatusCompleted)
 	evil := "\x1b]52;c;AAAA\x07 \x1b[2K \u202e ![x](http://evil/p.png) [l](javascript:x) https://evil.example www.evil.example a\\|b `c` *d* # e"
