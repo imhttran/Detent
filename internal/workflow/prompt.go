@@ -63,7 +63,13 @@ func BuildPrompt(o PromptOptions) (string, error) {
 		fmt.Fprintf(&b, format, args...)
 	}
 	var report PromptReport
+	redacted := false
 	trunc := func(s string, limit int) string {
+		// Redact before truncating so a cut cannot leave a secret prefix.
+		if r := provider.RedactAll(s); r != s {
+			redacted = true
+			s = r
+		}
 		out := TruncateNotice(s, limit)
 		if len(out) != len(s) {
 			report.Truncated++
@@ -260,7 +266,11 @@ func BuildPrompt(o PromptOptions) (string, error) {
 		write("Each task object must contain exactly: key, title, skill, objective, depends_on, mutating, write_scope, max_attempts, high_impact.\n")
 	}
 	write("Raise `open_questions` only for a genuinely blocking ambiguity that cannot be resolved from the request, repository, or project documents; they block progress until a human answers.\n")
-	out := provider.RedactSecrets(b.String())
+	raw := b.String()
+	out := provider.RedactAll(raw)
+	if redacted || out != raw {
+		out += "\n## Redaction notice\n\nDetent redacted secret-shaped values in this prompt. If a diff or artifact above looks altered, inspect the workspace files directly.\n"
+	}
 	if o.Report != nil {
 		report.Bytes = len(out)
 		*o.Report = report

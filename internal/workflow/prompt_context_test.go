@@ -42,7 +42,7 @@ func TestBuildPromptContextBoundsProvenanceAndRedaction(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## Current approvals", "kind=plan task= decision=approved revision=2 subject=cafe01",
-		"from an earlier plan revision", "omitted over", "Which store?", "JSON file", "previous attempt failed tests",
+		"from an earlier plan revision", "omitted over", "Redaction notice", "Which store?", "JSON file", "previous attempt failed tests",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
