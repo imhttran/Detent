@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,11 @@ type Engine struct {
 	VerifyTimeout       time.Duration
 	// Sleep waits for provider cooldowns; tests may inject deterministic waits.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Progress, when set, receives one generic line per task or workflow
+	// transition. It carries no provider output, feedback, or diffs.
+	Progress io.Writer
+
+	progressMu sync.Mutex
 }
 
 func (e *Engine) now() time.Time {
@@ -813,7 +819,33 @@ func (s *session) emit(actor, task string, attempt int, typ, outcome, origin str
 	})
 	if err != nil {
 		s.auditErr = err
+		return
 	}
+	s.e.progress(task, attempt, typ, outcome)
+}
+
+var progressTypes = map[string]bool{
+	state.EventTaskStarted: true, state.EventTaskCompleted: true, state.EventTaskFailed: true,
+	state.EventRetry: true, state.EventFallback: true, state.EventReplan: true,
+}
+
+func (e *Engine) progress(task string, attempt int, typ, outcome string) {
+	if e.Progress == nil || !progressTypes[typ] {
+		return
+	}
+	line := "progress: " + typ
+	if task != "" {
+		line += " task=" + task
+	}
+	if attempt > 0 {
+		line += fmt.Sprintf(" attempt=%d", attempt)
+	}
+	if outcome != "" {
+		line += " outcome=" + outcome
+	}
+	e.progressMu.Lock()
+	defer e.progressMu.Unlock()
+	fmt.Fprintln(e.Progress, line)
 }
 
 func (s *session) failWorkflow(reason string) error {
