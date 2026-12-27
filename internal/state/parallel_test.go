@@ -363,3 +363,89 @@ func TestMetricsParallelismAggregate(t *testing.T) {
 		t.Fatalf("aggregate should not duplicate per-workflow details: %+v", m.Parallelism)
 	}
 }
+
+func TestMetricsExecutionBoundaryOverridesResultProcessingTime(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	at := func(sec int) time.Time { return parallelAt(base, sec) }
+	events := []Event{
+		parallelPlanEvent(1, at(0), "w1", 1,
+			parallelPlanTask("a", nil, false),
+			parallelPlanTask("release", []string{"a"}, false)),
+		parallelTaskStart(2, at(0), "w1", "a", 1, 1),
+		{Seq: 3, Time: at(1), Workflow: "w1", Task: "a", Attempt: 1, Type: EventTaskExecutionEnded, Outcome: "finished"},
+		{Seq: 4, Time: at(100), Workflow: "w1", Task: "a", Attempt: 1, Type: EventTaskCompleted, Outcome: "COMPLETED"},
+		{Seq: 5, Time: at(100), Workflow: "w1", Type: EventWorkflowCompleted},
+	}
+	p := ComputeMetrics(events).WorkflowDetails[0].Parallelism
+	if len(p.TaskIntervals) != 1 || !p.TaskIntervals[0].EndedAt.Equal(at(1)) {
+		t.Fatalf("intervals = %+v", p.TaskIntervals)
+	}
+	assertFloat(t, "task_seconds", p.TaskSeconds, 1)
+	assertFloat(t, "busy_seconds", p.BusySeconds, 1)
+	assertFloat(t, "elapsed_seconds", p.ElapsedSeconds, 1)
+	assertFloatPtr(t, "estimated_critical_path_seconds", p.EstimatedCriticalPathSeconds, 1)
+	if len(p.EstimatedCriticalPaths) != 1 || !slices.Equal(p.EstimatedCriticalPaths[0].Tasks, []string{"a", "release"}) {
+		t.Fatalf("estimated critical paths = %+v", p.EstimatedCriticalPaths)
+	}
+}
+
+func TestMetricsCrashResumeKeepsAbandonedAttemptOpen(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	at := func(sec int) time.Time { return parallelAt(base, sec) }
+	t.Run("resumed workflow start", func(t *testing.T) {
+		t.Parallel()
+		events := []Event{
+			parallelPlanEvent(1, at(0), "w1", 1,
+				parallelPlanTask("a", nil, false),
+				parallelPlanTask("release", []string{"a"}, false)),
+			{Seq: 2, Time: at(0), Workflow: "w1", Type: EventWorkflowStarted, Outcome: "started"},
+			parallelTaskStart(3, at(0), "w1", "a", 1, 1),
+			{Seq: 4, Time: at(86400), Workflow: "w1", Type: EventWorkflowStarted, Outcome: "resumed"},
+			parallelTaskStart(5, at(86460), "w1", "a", 2, 1),
+			{Seq: 6, Time: at(86470), Workflow: "w1", Task: "a", Attempt: 2, Type: EventTaskExecutionEnded, Outcome: "finished"},
+			{Seq: 7, Time: at(86471), Workflow: "w1", Task: "a", Attempt: 2, Type: EventTaskCompleted, Outcome: "COMPLETED"},
+			{Seq: 8, Time: at(86471), Workflow: "w1", Type: EventWorkflowCompleted},
+		}
+		p := ComputeMetrics(events).WorkflowDetails[0].Parallelism
+		if p.OpenIntervals != 1 || len(p.TaskIntervals) != 1 {
+			t.Fatalf("intervals = %+v open = %d", p.TaskIntervals, p.OpenIntervals)
+		}
+		iv := p.TaskIntervals[0]
+		if iv.Task != "a" || iv.Attempt != 2 || !iv.StartedAt.Equal(at(86460)) || !iv.EndedAt.Equal(at(86470)) {
+			t.Fatalf("resumed interval = %+v", iv)
+		}
+		assertFloat(t, "interval seconds", iv.Seconds, 10)
+		assertFloat(t, "task_seconds", p.TaskSeconds, 10)
+		assertFloat(t, "busy_seconds", p.BusySeconds, 10)
+		assertFloat(t, "elapsed_seconds", p.ElapsedSeconds, 10)
+		assertFloat(t, "overlap_seconds", p.OverlapSeconds, 0)
+		assertFloatPtr(t, "estimated_critical_path_seconds", p.EstimatedCriticalPathSeconds, 10)
+		if len(p.EstimatedCriticalPaths) != 1 || !slices.Equal(p.EstimatedCriticalPaths[0].Tasks, []string{"a", "release"}) {
+			t.Fatalf("estimated critical paths = %+v", p.EstimatedCriticalPaths)
+		}
+	})
+	t.Run("replacement attempt without resume event", func(t *testing.T) {
+		t.Parallel()
+		events := []Event{
+			parallelPlanEvent(1, at(0), "w1", 1, parallelPlanTask("a", nil, false)),
+			parallelTaskStart(2, at(0), "w1", "a", 1, 1),
+			parallelTaskStart(3, at(100), "w1", "a", 2, 1),
+			{Seq: 4, Time: at(110), Workflow: "w1", Task: "a", Attempt: 2, Type: EventTaskExecutionEnded, Outcome: "finished"},
+			{Seq: 5, Time: at(111), Workflow: "w1", Task: "a", Attempt: 2, Type: EventTaskCompleted, Outcome: "COMPLETED"},
+			{Seq: 6, Time: at(111), Workflow: "w1", Type: EventWorkflowCompleted},
+		}
+		p := ComputeMetrics(events).WorkflowDetails[0].Parallelism
+		if p.OpenIntervals != 1 || len(p.TaskIntervals) != 1 {
+			t.Fatalf("intervals = %+v open = %d", p.TaskIntervals, p.OpenIntervals)
+		}
+		if iv := p.TaskIntervals[0]; iv.Attempt != 2 || !iv.StartedAt.Equal(at(100)) || !iv.EndedAt.Equal(at(110)) {
+			t.Fatalf("replacement interval = %+v", iv)
+		}
+		assertFloat(t, "task_seconds", p.TaskSeconds, 10)
+		assertFloat(t, "busy_seconds", p.BusySeconds, 10)
+		assertFloat(t, "elapsed_seconds", p.ElapsedSeconds, 10)
+		assertFloatPtr(t, "estimated_critical_path_seconds", p.EstimatedCriticalPathSeconds, 10)
+	})
+}

@@ -8,8 +8,10 @@ import (
 )
 
 // TaskInterval is one closed execution stretch of a task attempt. It starts at
-// task_started and ends at the first result, failure, retry, fallback, approval
-// or clarification request, replan, or workflow stop/terminal event.
+// task_started and ends at the first execution boundary recorded before the
+// batch barrier (or, for legacy logs, at the first result, failure, retry,
+// fallback, approval or clarification request, replan, or workflow terminal
+// event).
 type TaskInterval struct {
 	Task      string    `json:"task"`
 	Attempt   int       `json:"attempt,omitempty"`
@@ -81,6 +83,7 @@ func computeParallelism(events []Event) Parallelism {
 	sort.SliceStable(events, func(i, j int) bool { return events[i].Seq < events[j].Seq })
 	var p Parallelism
 	open := map[string]openTaskInterval{}
+	abandoned := 0
 	var intervals []TaskInterval
 	work := map[int]map[string]float64{}
 	plans := map[int][]planTask{}
@@ -107,12 +110,30 @@ func computeParallelism(events []Event) Parallelism {
 			closeTask(task, at)
 		}
 	}
+	abandonTask := func(task string) {
+		if _, ok := open[task]; !ok {
+			return
+		}
+		delete(open, task)
+		abandoned++
+	}
+	abandonAll := func() {
+		for task := range open {
+			delete(open, task)
+			abandoned++
+		}
+	}
 	for _, e := range events {
 		if e.Workflow == "" {
 			continue
 		}
 		rev := eventPlanRevision(e)
 		switch e.Type {
+		case EventWorkflowStarted:
+			// A resumed session after a crash has no end event for attempts that
+			// were in flight; keep them unmeasurable instead of closing them at
+			// the next task start.
+			abandonAll()
 		case EventPlan:
 			if rev > 0 {
 				revision = rev
@@ -128,9 +149,13 @@ func computeParallelism(events []Event) Parallelism {
 				revision = rev
 			}
 			if e.Task != "" {
-				closeTask(e.Task, e.Time)
+				// A replacement attempt without an execution boundary means the
+				// previous attempt ended abnormally (for example a crash).
+				abandonTask(e.Task)
 				open[e.Task] = openTaskInterval{task: e.Task, attempt: e.Attempt, revision: rev, start: e.Time}
 			}
+		case EventTaskExecutionEnded:
+			closeTask(e.Task, e.Time)
 		case EventTaskCompleted, EventTaskFailed, EventRetry, EventFallback:
 			closeTask(e.Task, e.Time)
 		case EventApproval, EventClarification:
@@ -152,7 +177,7 @@ func computeParallelism(events []Event) Parallelism {
 			}
 		}
 	}
-	p.OpenIntervals = len(open)
+	p.OpenIntervals = abandoned + len(open)
 	sort.SliceStable(intervals, func(i, j int) bool {
 		a, b := intervals[i], intervals[j]
 		if !a.StartedAt.Equal(b.StartedAt) {
