@@ -109,7 +109,7 @@ flowchart TD
 
 ### Prerequisites
 
-- Go matching [`go.mod`](go.mod) (verified locally with Go 1.27.4).
+- Go matching [`go.mod`](go.mod) (verified locally with Go 1.27.5).
 - Git and GNU Make.
 - For real-provider runs: `ollama` with existing Ollama authentication (default primary role) and `claude` (Claude Code) with an existing subscription login (default fallback role). Either provider identity can be bound to either role. No Anthropic API key or Codex CLI is required.
 - Real-provider and sandboxed verification runs require macOS because verification uses `/usr/bin/sandbox-exec`. Deterministic tests, the mock provider, and the engine itself work without network, credentials, or local machine state.
