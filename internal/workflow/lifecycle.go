@@ -171,23 +171,100 @@ func (e *Engine) configFor(st *state.State) provider.Config {
 		if st.FallbackConfigEnabled != nil {
 			cfg.FallbackEnabled = *st.FallbackConfigEnabled
 		}
+		cfg.Profiles = nil
+		if len(st.ProviderProfiles) > 0 {
+			cfg.Profiles = make(map[string]provider.RoleBinding, len(st.ProviderProfiles))
+			for name, b := range st.ProviderProfiles {
+				cfg.Profiles[name] = provider.RoleBinding{Provider: b.Provider, Model: b.Model}
+			}
+		}
+		cfg.SkillOverrides = nil
+		if len(st.SkillOverrides) > 0 {
+			cfg.SkillOverrides = make(map[string]provider.RouteOverride, len(st.SkillOverrides))
+			for name, ov := range st.SkillOverrides {
+				cfg.SkillOverrides[name] = provider.RouteOverride{Primary: ov.Primary, Fallback: ov.Fallback}
+			}
+		}
+		cfg.TaskOverrides = nil
+		if len(st.TaskOverrides) > 0 {
+			cfg.TaskOverrides = make(map[string]provider.RouteOverride, len(st.TaskOverrides))
+			for name, ov := range st.TaskOverrides {
+				cfg.TaskOverrides[name] = provider.RouteOverride{Primary: ov.Primary, Fallback: ov.Fallback}
+			}
+		}
 	}
 	return cfg
 }
 
-// reviewerProfile returns the profile used to dispatch a review task. Unset
-// reviewer settings keep the primary profile (same-model review routing).
-func (e *Engine) reviewerProfile(st *state.State) string {
-	if e.configFor(st).ReviewerConfigured() {
-		return provider.ProfileReviewer
+func persistProviderProfiles(profiles map[string]provider.RoleBinding) map[string]state.ProviderProfile {
+	if len(profiles) == 0 {
+		return nil
 	}
-	return provider.ProfilePrimary
+	out := make(map[string]state.ProviderProfile, len(profiles))
+	for name, b := range profiles {
+		out[name] = state.ProviderProfile{Provider: b.Provider, Model: b.Model}
+	}
+	return out
 }
 
-// reviewIndependent reports whether review tasks are labeled independent for
-// this workflow's effective bindings.
-func (e *Engine) reviewIndependent(st *state.State) bool {
-	return e.configFor(st).ReviewerIndependent()
+func persistProviderOverrides(overrides map[string]provider.RouteOverride) map[string]state.ProviderOverride {
+	if len(overrides) == 0 {
+		return nil
+	}
+	out := make(map[string]state.ProviderOverride, len(overrides))
+	for name, ov := range overrides {
+		out[name] = state.ProviderOverride{Primary: ov.Primary, Fallback: ov.Fallback}
+	}
+	return out
+}
+
+// routeFor resolves the primary and fallback profile names for a task using
+// task override > skill override > role defaults.
+func (e *Engine) routeFor(st *state.State, spec state.TaskSpec) (provider.TaskRoute, error) {
+	return e.configFor(st).Route(spec.Skill, spec.Key)
+}
+
+// reviewIndependent reports whether a review task is labeled independent for
+// this workflow's effective bindings. A review is independent only when its
+// effective binding differs from the primary and enabled fallback bindings and
+// from every non-review task's effective binding.
+func (e *Engine) reviewIndependent(st *state.State, route provider.TaskRoute) bool {
+	cfg := e.configFor(st)
+	review, err := cfg.Binding(route.Primary)
+	if err != nil {
+		return false
+	}
+	primary, err := cfg.Binding(provider.ProfilePrimary)
+	if err != nil || review == primary {
+		return false
+	}
+	if cfg.FallbackEnabled {
+		fallback, err := cfg.Binding(provider.ProfileFallback)
+		if err != nil || review == fallback {
+			return false
+		}
+	}
+	for i := range st.Tasks {
+		t := &st.Tasks[i]
+		if t.Spec.Skill == "review" {
+			continue
+		}
+		r, rerr := cfg.Route(t.Spec.Skill, t.Spec.Key)
+		if rerr != nil {
+			return false
+		}
+		b, berr := cfg.Binding(r.Primary)
+		if berr != nil || b == review {
+			return false
+		}
+		if cfg.FallbackEnabled && r.Fallback != "" {
+			fb, fberr := cfg.Binding(r.Fallback)
+			if fberr != nil || fb == review {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (e *Engine) attemptIdentity(st *state.State, profile string) (string, string) {
@@ -325,6 +402,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	st.ReviewerProvider = cfg.ReviewerProvider
 	st.ReviewerModel = cfg.ReviewerModel
 	st.ReviewerConfigured = cfg.ReviewerConfigured()
+	st.ProviderProfiles = persistProviderProfiles(cfg.Profiles)
+	st.SkillOverrides = persistProviderOverrides(cfg.SkillOverrides)
+	st.TaskOverrides = persistProviderOverrides(cfg.TaskOverrides)
 	fallbackConfigEnabled := cfg.FallbackEnabled
 	st.FallbackConfigEnabled = &fallbackConfigEnabled
 	st.MockScript = mockScript
@@ -408,6 +488,15 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		startDetail["reviewer_provider"] = cfg.ReviewerProvider
 		startDetail["reviewer_model"] = cfg.ReviewerModel
 		startDetail["reviewer_independent"] = cfg.ReviewerIndependent()
+	}
+	if len(cfg.Profiles) > 0 {
+		startDetail["provider_profiles"] = cfg.Profiles
+	}
+	if len(cfg.SkillOverrides) > 0 {
+		startDetail["skill_overrides"] = cfg.SkillOverrides
+	}
+	if len(cfg.TaskOverrides) > 0 {
+		startDetail["task_overrides"] = cfg.TaskOverrides
 	}
 	if st.Name != "" {
 		startDetail["name"] = st.Name
@@ -1046,17 +1135,26 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			task.LastError = "attempt budget exhausted"
 			return nil, s.failWorkflow("task " + task.Spec.Key + " has no attempts remaining")
 		}
-		profile := provider.ProfilePrimary
+		route, err := s.e.routeFor(s.st, task.Spec)
+		if err != nil {
+			task.Status = state.TaskFailed
+			task.LastError = "provider routing: " + err.Error()
+			return nil, s.failWorkflow("task " + task.Spec.Key + " provider routing: " + err.Error())
+		}
+		profile := route.Primary
 		review := task.Spec.Skill == "review"
-		if review {
-			profile = s.e.reviewerProfile(s.st)
-		} else if fallbackAttempt {
-			profile = provider.ProfileFallback
+		if fallbackAttempt {
+			if route.Fallback == "" {
+				task.Status = state.TaskFailed
+				task.LastError = "fallback is not eligible for this task"
+				return nil, s.failWorkflow("task " + task.Spec.Key + " has no fallback-eligible profile")
+			}
+			profile = route.Fallback
 		}
 		cooldownWait, cooldownUntil := s.profileCooldownWait(profile, now)
 		independent := false
 		if review {
-			independent = s.e.reviewIndependent(s.st)
+			independent = s.e.reviewIndependent(s.st, route)
 			task.ReviewIndependent = &independent
 		}
 		task.Attempts++
@@ -1068,7 +1166,7 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			origin = state.OriginRealProvider
 		}
 		faultName := ""
-		primaryAttempt := profile == provider.ProfilePrimary || (review && profile == provider.ProfileReviewer)
+		primaryAttempt := !fallbackAttempt
 		if primaryAttempt {
 			for i := range s.st.Faults {
 				f := &s.st.Faults[i]
