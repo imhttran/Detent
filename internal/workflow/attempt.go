@@ -56,8 +56,9 @@ func syntheticResult(status, summary string, findings []string) skill.Result {
 	}
 }
 
-func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec state.TaskSpec) attemptResult {
-	res := attemptResult{provider: info.provider, model: info.model}
+func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec state.TaskSpec) (res attemptResult) {
+	res = attemptResult{provider: info.provider, model: info.model}
+	defer func() { res.finishedAt = s.now() }()
 	if ctx.Err() != nil {
 		res.canceled = true
 		return res

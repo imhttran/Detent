@@ -50,11 +50,13 @@ type Metrics struct {
 	ControlledFaultWorkflows   int               `json:"controlled_fault_workflows"`
 	InfrastructureFailures     int               `json:"infrastructure_failures"`
 	AttemptPerformance         Performance       `json:"attempt_performance"`
+	Parallelism                Parallelism       `json:"parallelism"`
 	WorkflowDetails            []WorkflowSummary `json:"workflow_details,omitempty"`
 }
 
 type WorkflowSummary struct {
 	OperatorWait OperatorWait   `json:"operator_wait"`
+	Parallelism  Parallelism    `json:"parallelism"`
 	ID           string         `json:"id"`
 	Name         string         `json:"name,omitempty"`
 	Status       string         `json:"status"`
@@ -394,6 +396,8 @@ func ComputeMetrics(events []Event) Metrics {
 		}
 		ws.OperatorWait = operatorWait(a.events)
 		m.OperatorWait.add(ws.OperatorWait)
+		ws.Parallelism = computeParallelism(a.events)
+		m.Parallelism.add(ws.Parallelism)
 		providerSeconds, verificationSeconds := recordedSeconds(a.events)
 		m.ProviderSeconds += providerSeconds
 		m.VerificationSeconds += verificationSeconds
@@ -487,6 +491,7 @@ func ComputeMetrics(events []Event) Metrics {
 	}
 
 	m.AttemptPerformance.finalize()
+	m.Parallelism.finalize()
 	m.SuccessRate = rate(m.CompletedWorkflows, m.TerminalWorkflows)
 	m.TaskSuccessRate = rate(m.TasksCompleted, m.TasksCompleted+m.TasksFailed)
 	m.RetryFrequency = rate(m.RetryWorkflows, m.TerminalWorkflows)

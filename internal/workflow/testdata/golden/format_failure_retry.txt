@@ -3,40 +3,50 @@ run: err=<nil> awaiting=false stopped=false
 engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","approval_policy":"standard","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
 engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
 engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=requirements attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=requirements attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=architecture attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"architecture"}
+engine task=architecture attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=architecture attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 human task=architecture attempt=1 approval/requested origin= {"kind":"design","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve architecture design (artifacts/r1/architecture/a1/design.md): design complete"}
 human task=architecture attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"design","policy":"standard","revision":1,"subject_hash":"<hex>"}
 engine task=architecture attempt=1 task_completed/COMPLETED origin=MOCK {"artifact_hash":"<hex>","model":"mock-model","provider":"mock"}
 engine task=planning attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"planning"}
+engine task=planning attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=planning attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 human task=planning attempt=1 approval/requested origin= {"kind":"plan","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve plan revision 1 (digest <hex>): impl[implementation,mutating,attempts=2,high_impact=false,deps=] write_scope=README.md objective=Implement the feature; tests[testing,read-only,attempts=2,high_impact=false,deps=impl] write_scope=none objective=Add tests; docs[documentation,mutating,attempts=2,high_impact=false,deps=impl] write_scope=README.md objective=Update docs; review[review,read-only,attempts=2,high_impact=false,deps=docs|tests] write_scope=none objective=Review the change; release[release,read-only,attempts=2,high_impact=false,deps=review] write_scope=none objective=Assess release readiness"}
 human task=planning attempt=1 approval/approved origin= {"channel":"tty","feedback":"","kind":"plan","policy":"standard","revision":1,"subject_hash":"<hex>"}
+engine task= attempt=0 plan/applied origin= {"plan_revision":1,"tasks":[{"depends_on":[],"high_impact":false,"key":"requirements","mutating":false,"skill":"requirements"},{"depends_on":["requirements"],"high_impact":false,"key":"architecture","mutating":false,"skill":"architecture"},{"depends_on":["architecture"],"high_impact":false,"key":"planning","mutating":false,"skill":"planning"},{"depends_on":[],"high_impact":false,"key":"impl","mutating":true,"skill":"implementation"},{"depends_on":["impl"],"high_impact":false,"key":"tests","mutating":false,"skill":"testing"},{"depends_on":["impl"],"high_impact":false,"key":"docs","mutating":true,"skill":"documentation"},{"depends_on":["docs","tests"],"high_impact":false,"key":"review","mutating":false,"skill":"review"},{"depends_on":["review"],"high_impact":false,"key":"release","mutating":false,"skill":"release"}]}
 engine task=planning attempt=1 task_completed/COMPLETED origin=MOCK {"model":"mock-model","plan_digest":"<hex>","plan_revision":1,"provider":"mock"}
 engine task=impl attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
+engine task=impl attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=impl attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=impl attempt=1 verification/failed origin=MOCK {"command":"./scripts/format.sh","exit_code":1,"infrastructure_failure":false,"output":"boom","stage":"format","timed_out":false}
 engine task=impl attempt=1 rollback/rolled_back origin=MOCK {"reason":"verify_fail"}
 engine task=impl attempt=1 retry/scheduled origin=MOCK {"attempt_next":2,"classification":"task_failure","feedback":"format failed: boom","model":"mock-model","provider":"mock","reason":"verify_fail"}
 engine task=impl attempt=1 recovery_started/started origin= {"method":"retry","reason":"verify_fail","recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"implementation"}
+engine task=impl attempt=2 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=impl attempt=2 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=impl attempt=2 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}
 engine task=impl attempt=2 recovery_completed/completed origin= {"recovery_id":"impl-r1-a2-1"}
 engine task=impl attempt=2 task_completed/COMPLETED origin=MOCK {"commit":"<hex>","diff_hash":"<hex>","findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=docs attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"documentation"}
+engine task=docs attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=docs attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=docs attempt=1 verification/passed origin=MOCK {"command":"./scripts/verify.sh","exit_code":0,"stage":"verify"}
 engine task=docs attempt=1 task_completed/COMPLETED origin=MOCK {"commit":"<hex>","diff_hash":"<hex>","findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=tests attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"testing"}
+engine task=tests attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=tests attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=tests attempt=1 task_completed/COMPLETED origin=MOCK {"findings":0,"model":"mock-model","provider":"mock","result_status":"COMPLETED"}
 engine task=review attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","review_independent":false,"skill":"review"}
+engine task=review attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=review attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=review attempt=1 task_completed/APPROVED origin=MOCK {"findings":1,"model":"mock-model","provider":"mock","result_status":"APPROVED","review_independent":false}
 engine task=release attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"release"}
+engine task=release attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=release attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=release attempt=1 verification/passed origin=MOCK {"exit_code":0,"stage":"verify_all"}
 human task=release attempt=1 approval/requested origin= {"kind":"release","policy":"standard","revision":1,"subject_hash":"<hex>","summary":"Approve release readiness for task \"release\" at plan revision 1 (cumulative diff sha256 <hex>)."}

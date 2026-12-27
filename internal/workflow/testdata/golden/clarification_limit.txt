@@ -3,14 +3,17 @@ run: err=workflow <id> failed: clarification limit reached for task requirements
 engine task= attempt=0 workflow_started/started origin=MOCK {"adapter":"mock","approval_policy":"standard","brownfield":false,"fallback_enabled":false,"fallback_model":"deepseek-test","fallback_provider":"ollama","plan_revision":1,"primary_model":"sonnet","primary_provider":"claude","provider":"mock"}
 engine task= attempt=0 verification/passed origin= {"command":"./scripts/verify.sh","exit_code":0,"stage":"baseline-sandbox"}
 engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=requirements attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 human task=requirements attempt=1 clarification/requested origin= {"questions":["Which?"],"round":1}
 human task=requirements attempt=0 clarification/answered origin= {"answers":["answer"],"questions":["Which?"],"round":1}
 engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=requirements attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 human task=requirements attempt=1 clarification/requested origin= {"questions":["Which?"],"round":2}
 human task=requirements attempt=0 clarification/answered origin= {"answers":["answer"],"questions":["Which?"],"round":2}
 engine task=requirements attempt=1 task_started/started origin=MOCK {"model":"mock","plan_revision":1,"profile":"primary","provider":"mock","skill":"requirements"}
+engine task=requirements attempt=1 task_execution_ended/finished origin=MOCK {"plan_revision":1}
 engine task=requirements attempt=1 prompt/built origin=MOCK {"bytes":"<n>","omitted_artifacts":0,"truncated":0}
 engine task=requirements attempt=1 task_failed/clarification_limit origin=MOCK {"questions":["Which?"]}
 engine task= attempt=0 workflow_failed/failed origin=MOCK {"reason":"clarification limit reached for task requirements"}

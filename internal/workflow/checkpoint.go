@@ -361,6 +361,21 @@ func (s *session) approvalInfo(task *state.TaskState) attemptInfo {
 	return info
 }
 
+func planEventDetail(st *state.State) map[string]any {
+	tasks := make([]map[string]any, 0, len(st.Tasks))
+	for _, t := range st.Tasks {
+		deps := append([]string{}, t.Spec.DependsOn...)
+		tasks = append(tasks, map[string]any{
+			"key":         t.Spec.Key,
+			"skill":       t.Spec.Skill,
+			"depends_on":  deps,
+			"mutating":    t.Spec.Mutating,
+			"high_impact": t.Spec.HighImpact,
+		})
+	}
+	return map[string]any{"plan_revision": st.PlanRevision, "tasks": tasks}
+}
+
 func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, info attemptInfo, p *state.Pending) error {
 	switch p.ApprovalKind {
 	case state.ApprovalPlan:
@@ -375,6 +390,7 @@ func (s *session) finalizeApproved(ctx context.Context, task *state.TaskState, i
 		if err := s.save(); err != nil {
 			return err
 		}
+		s.emit(state.ActorEngine, "", 0, state.EventPlan, "applied", "", planEventDetail(s.st))
 		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventTaskCompleted, "COMPLETED", task.Origin, map[string]any{
 			"provider": task.Provider, "model": task.Model, "plan_revision": s.st.PlanRevision, "plan_digest": s.st.PlanDigest,
 		})

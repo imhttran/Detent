@@ -848,6 +848,7 @@ type attemptInfo struct {
 }
 
 type attemptResult struct {
+	finishedAt    time.Time     // execution boundary captured before the batch barrier
 	prompt        *PromptReport // emitted when the result is processed so parallel tasks log in order
 	resp          *provider.Response
 	perr          *provider.Error
@@ -894,10 +895,15 @@ func (s *session) save() error {
 }
 
 func (s *session) emit(actor, task string, attempt int, typ, outcome, origin string, detail map[string]any) {
+	s.emitAt(time.Time{}, actor, task, attempt, typ, outcome, origin, detail)
+}
+
+func (s *session) emitAt(at time.Time, actor, task string, attempt int, typ, outcome, origin string, detail map[string]any) {
 	if s.auditErr != nil {
 		return
 	}
 	_, err := s.ev.Append(state.Event{
+		Time:     at,
 		Actor:    actor,
 		Workflow: s.st.ID,
 		Task:     task,
@@ -1268,5 +1274,13 @@ func (s *session) executeBatch(ctx context.Context, infos []attemptInfo, tasks [
 		}()
 	}
 	wg.Wait()
+	// executeAttempt captures each finish time before the batch barrier. Emit
+	// those timestamps in deterministic task order instead of using the
+	// later, sequentially processed completion/failure event times.
+	for i := range infos {
+		s.emitAt(results[i].finishedAt, state.ActorEngine, infos[i].key, infos[i].attempt, state.EventTaskExecutionEnded, "finished", infos[i].origin, map[string]any{
+			"plan_revision": infos[i].revision,
+		})
+	}
 	return results
 }
