@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -521,5 +522,18 @@ func TestTimelineCommand(t *testing.T) {
 		if _, _, code := captureOutput(t, func() int { return run(args) }); code != 2 {
 			t.Fatalf("%v exit code = %d", args, code)
 		}
+	}
+}
+
+func TestReportOutcomeFailurePrintsRecovery(t *testing.T) {
+	r, w, _ := os.Pipe()
+	old := os.Stderr
+	os.Stderr = w
+	code := reportOutcome(&state.State{ID: "wf-1", Status: state.StatusFailed}, errors.New("boom"), "run")
+	os.Stderr = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if code != 1 || !strings.Contains(string(out), "detent resume wf-1") || !strings.Contains(string(out), "detent timeline wf-1") {
+		t.Fatalf("code=%d recovery output missing: %q", code, out)
 	}
 }

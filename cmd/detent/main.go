@@ -254,6 +254,7 @@ func engineFor(overrides provider.Overrides) (*workflow.Engine, error) {
 		Target:     target,
 		Config:     cfg,
 		Prompter:   workflow.NewTerminalPrompter(),
+		Progress:   os.Stderr,
 	}, nil
 }
 
@@ -990,6 +991,9 @@ func reportOutcome(st *state.State, err error, verb string) int {
 				fmt.Printf("%s: workflow %s status=%s\n", verb, st.ID, st.Status)
 			}
 			fmt.Fprintf(os.Stderr, "%s failed: %v\n", verb, err)
+			if st != nil {
+				fmt.Fprintf(os.Stderr, "Recovery: inspect with `detent timeline %[1]s` and `detent status %[1]s`; if the failed task has attempt budget left, continue with `detent resume %[1]s`.\n", st.ID)
+			}
 			return 1
 		}
 	}
