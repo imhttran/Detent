@@ -119,7 +119,9 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		return res
 	}
 	taskCopy := *task
+	var promptReport PromptReport
 	prompt, err := BuildPrompt(PromptOptions{
+		Report:                &promptReport,
 		Root:                  s.e.skillsRoot(),
 		Workspace:             s.ws,
 		Store:                 s.store,
@@ -134,6 +136,7 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		res.fatalErr = err
 		return res
 	}
+	res.prompt = &promptReport
 	// Last step before launch: everything above may have run workspace code.
 	if res.planted, err = s.ws.RemovePlantedSettings(); err != nil {
 		res.fatalErr = err

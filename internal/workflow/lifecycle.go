@@ -848,6 +848,7 @@ type attemptInfo struct {
 }
 
 type attemptResult struct {
+	prompt        *PromptReport // emitted when the result is processed so parallel tasks log in order
 	resp          *provider.Response
 	perr          *provider.Error
 	fatalErr      error
