@@ -17,6 +17,7 @@ import (
 	"github.com/imhttran/Detent/internal/config"
 	"github.com/imhttran/Detent/internal/github"
 	"github.com/imhttran/Detent/internal/provider"
+	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
 	"github.com/imhttran/Detent/internal/workflow"
 	"github.com/imhttran/Detent/internal/workspace"
@@ -431,6 +432,15 @@ func cmdPreflight(args []string) int {
 	varRoot := filepath.Join(root, "var")
 	cfg, err := provider.LoadConfig(provider.LoadOptions{Root: root, VarRoot: varRoot, Overrides: pf.overrides()})
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "preflight: %v\n", err)
+		return 1
+	}
+	skills, err := skillsRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "preflight: %v\n", err)
+		return 1
+	}
+	if err := skill.ValidateTree(skills); err != nil {
 		fmt.Fprintf(os.Stderr, "preflight: %v\n", err)
 		return 1
 	}

@@ -74,10 +74,17 @@ new_fixture() {
   mkdir -p "$fixture/scripts" "$fixture/.agents/skills"
   cp "$install_script" "$fixture/scripts/install-skills.sh"
   chmod +x "$fixture/scripts/install-skills.sh"
-  printf '# Shared contract\n' > "$fixture/.agents/skills/CONTRACT.md"
+  printf '# Shared contract\n\nLifecycle skills: %s.\nOperator skills: %s.\n' "$LIFECYCLE_SKILLS" "$OPERATOR_SKILLS" > "$fixture/.agents/skills/CONTRACT.md"
   for name in $CANONICAL_SKILLS; do
     mkdir -p "$fixture/.agents/skills/$name"
-    printf '%s\n' '---' "name: $name" 'description: fixture skill' 'disable-model-invocation: true' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
+    case " $OPERATOR_SKILLS " in
+      *" $name "*)
+        printf '%s\n' '---' "name: $name" 'description: fixture skill' 'disable-model-invocation: true' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
+        ;;
+      *)
+        printf '%s\n' '---' "name: $name" 'description: fixture skill' '---' '' 'Fixture body.' > "$fixture/.agents/skills/$name/SKILL.md"
+        ;;
+    esac
   done
   printf '@AGENTS.md\n' > "$fixture/CLAUDE.md"
   printf '# AGENTS\n' > "$fixture/AGENTS.md"
@@ -296,6 +303,49 @@ for op in $OPERATOR_SKILLS; do
   assert_output_contains "operator invocation error is actionable" "disable-model-invocation: true"
 done
 
+# Lifecycle skills must remain automatically discoverable and metadata values
+# must be valid.
+new_fixture
+f=$fixture
+printf '%s\n' '---' 'name: testing' 'description: fixture skill' 'disable-model-invocation: true' '---' '' 'Fixture body.' > "$f/.agents/skills/testing/SKILL.md"
+expect_failure "lifecycle skill with disable-model-invocation fails verify" "$f" --check
+assert_output_contains "lifecycle manual invocation error is actionable" "lifecycle skill must not set disable-model-invocation: true"
+
+new_fixture
+f=$fixture
+printf '%s\n' '---' 'name: project-pickup' 'description: fixture skill' 'disable-model-invocation: yes' '---' '' 'Fixture body.' > "$f/.agents/skills/project-pickup/SKILL.md"
+expect_failure "invalid disable-model-invocation value fails verify" "$f" --check
+assert_output_contains "invalid invocation value error is actionable" "must be true or false"
+
+new_fixture
+f=$fixture
+printf '%s\n' '---' 'name: planning' 'name: planning' 'description: fixture skill' '---' '' 'Fixture body.' > "$f/.agents/skills/planning/SKILL.md"
+expect_failure "duplicate frontmatter field fails verify" "$f" --check
+assert_output_contains "duplicate frontmatter error is actionable" "duplicate frontmatter field"
+
+# Only declared skills and the shared contract may appear in skill discovery
+# directories; unexpected entries could shadow canonical skills.
+new_fixture
+f=$fixture
+mkdir -p "$f/.agents/skills/extra"
+printf '%s\n' '---' 'name: extra' 'description: fixture' '---' '' 'body' > "$f/.agents/skills/extra/SKILL.md"
+expect_failure "unexpected canonical skill entry fails verify" "$f" --check
+assert_output_contains "unexpected canonical skill error is actionable" "unexpected entry under .agents/skills: extra"
+
+new_fixture
+f=$fixture
+expect_success "install before unexpected Claude entry validation" "$f"
+ln -s ../../.agents/skills/review "$f/.claude/skills/extra"
+expect_failure "unexpected Claude skill entry fails verify" "$f" --check
+assert_output_contains "unexpected Claude skill error is actionable" "unexpected Claude skill entry .claude/skills/extra"
+
+# The shared contract must document every declared skill.
+new_fixture
+f=$fixture
+printf '# Shared contract\n\nLifecycle skills only.\n' > "$f/.agents/skills/CONTRACT.md"
+expect_failure "contract missing declared skills fails verify" "$f" --check
+assert_output_contains "contract coverage error is actionable" "does not mention declared skill"
+
 # Missing or empty SKILL.md.
 new_fixture
 f=$fixture
@@ -378,6 +428,21 @@ expect_failure "verify fails when symlinks are missing" "$f" --check
 after_snap=$(snapshot_tree "$f")
 assert_equal "failing verify makes no filesystem changes" "$before_snap" "$after_snap"
 assert_false "failing verify does not create .claude" test -e "$f/.claude"
+
+# AGENTS.md must exist and be non-empty for AGENTS.md-compatible discovery.
+new_fixture
+f=$fixture
+expect_success "install before AGENTS.md validation" "$f"
+rm "$f/AGENTS.md"
+expect_failure "verify fails when AGENTS.md is missing" "$f" --check
+assert_output_contains "missing AGENTS.md error is actionable" "AGENTS.md missing"
+
+new_fixture
+f=$fixture
+expect_success "install before empty AGENTS.md validation" "$f"
+: > "$f/AGENTS.md"
+expect_failure "verify fails when AGENTS.md is empty" "$f" --check
+assert_output_contains "empty AGENTS.md error is actionable" "AGENTS.md is empty"
 
 # CLAUDE.md must reference AGENTS.md.
 new_fixture

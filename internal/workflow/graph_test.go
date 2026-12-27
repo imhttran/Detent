@@ -19,27 +19,38 @@ import (
 )
 
 var testSkills = []string{"requirements", "architecture", "planning", "implementation", "testing", "review", "documentation", "release"}
+var testOperatorSkills = []string{"skill-review", "project-pickup"}
 
 func setupRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
-	for _, name := range testSkills {
+	writeRepoFile(t, repo, ".agents/skills/CONTRACT.md", "# Shared contract\n\nLifecycle skills: requirements architecture planning implementation testing review documentation release.\nOperator skills: skill-review project-pickup.\n")
+	allSkills := append(append([]string{}, testSkills...), testOperatorSkills...)
+	for _, name := range allSkills {
 		dir := filepath.Join(repo, ".agents", "skills", name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		skillText := "---\nname: " + name + "\ndescription: Test skill " + name + ".\n---\n\n# " + name + "\n\nTest instructions for " + name + ".\n"
+		manual := ""
+		if name == "skill-review" || name == "project-pickup" {
+			manual = "disable-model-invocation: true\n"
+		}
+		skillText := "---\nname: " + name + "\ndescription: Test skill " + name + ".\n" + manual + "---\n\n# " + name + "\n\nTest instructions for " + name + ".\n"
 		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(skillText), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		linkDir := filepath.Join(repo, ".claude", "skills")
-		if err := os.MkdirAll(linkDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	}
+	linkDir := filepath.Join(repo, ".claude", "skills")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range allSkills {
 		if err := os.Symlink(filepath.Join("..", "..", ".agents", "skills", name), filepath.Join(linkDir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
+	writeRepoFile(t, repo, "AGENTS.md", "# Agents\n")
+	writeRepoFile(t, repo, "CLAUDE.md", "@AGENTS.md\n")
 	writeRepoFile(t, repo, "README.md", "base readme\n")
 	writeRepoFile(t, repo, "Makefile", "verify:\n\t@true\n")
 	writeRepoFile(t, repo, ".gitignore", "var/\nbuild/\n")

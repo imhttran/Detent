@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/imhttran/Detent/internal/state"
@@ -24,10 +25,37 @@ var canonical = []string{
 	"release",
 }
 
+var operator = []string{
+	"skill-review",
+	"project-pickup",
+}
+
 func CanonicalNames() []string {
 	out := make([]string, len(canonical))
 	copy(out, canonical)
 	return out
+}
+
+func OperatorNames() []string {
+	out := make([]string, len(operator))
+	copy(out, operator)
+	return out
+}
+
+func AllNames() []string {
+	out := make([]string, 0, len(canonical)+len(operator))
+	out = append(out, canonical...)
+	out = append(out, operator...)
+	return out
+}
+
+func IsOperatorName(name string) bool {
+	for _, n := range operator {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 func ValidName(name string) bool {
@@ -40,11 +68,12 @@ func ValidName(name string) bool {
 }
 
 type Skill struct {
-	Name        string
-	Description string
-	Body        string
-	Raw         string
-	Path        string
+	Name                   string
+	Description            string
+	Body                   string
+	Raw                    string
+	Path                   string
+	DisableModelInvocation bool
 }
 
 func SkillPath(root, name string) string {
@@ -55,10 +84,21 @@ func Load(root, name string) (Skill, error) {
 	if !ValidName(name) {
 		return Skill{}, fmt.Errorf("skill: unknown skill %q", name)
 	}
+	return loadSkill(root, name, false)
+}
+
+func loadSkill(root, name string, operatorSkill bool) (Skill, error) {
 	path := SkillPath(root, name)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Skill{}, fmt.Errorf("skill: read %s: %w", path, err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return Skill{}, fmt.Errorf("skill: read %s: %w", path, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return Skill{}, fmt.Errorf("skill: %s must be a regular file, not a symlink or directory", path)
 	}
 	s := Skill{Raw: string(data), Path: path}
 	text := string(data)
@@ -72,13 +112,43 @@ func Load(root, name string) (Skill, error) {
 	}
 	front := rest[:idx]
 	body := strings.TrimSpace(rest[idx+5:])
-	for _, line := range strings.Split(front, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "name:"):
-			s.Name = strings.TrimSpace(strings.TrimPrefix(line, "name:"))
-		case strings.HasPrefix(line, "description:"):
-			s.Description = strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+	seen := map[string]bool{}
+	manualSet := false
+	manualValue := false
+	for _, rawLine := range strings.Split(front, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, ":")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if !ok || key == "" {
+			return Skill{}, fmt.Errorf("skill: %s has malformed frontmatter line %q", path, line)
+		}
+		switch key {
+		case "name", "description", "disable-model-invocation":
+			if seen[key] {
+				return Skill{}, fmt.Errorf("skill: %s has duplicate frontmatter field %q", path, key)
+			}
+			seen[key] = true
+			switch key {
+			case "name":
+				s.Name = value
+			case "description":
+				s.Description = value
+			case "disable-model-invocation":
+				switch value {
+				case "true":
+					manualSet = true
+					manualValue = true
+				case "false":
+					manualSet = true
+					manualValue = false
+				default:
+					return Skill{}, fmt.Errorf("skill: %s frontmatter disable-model-invocation must be true or false", path)
+				}
+			}
 		}
 	}
 	if s.Name != name {
@@ -90,42 +160,219 @@ func Load(root, name string) (Skill, error) {
 	if body == "" {
 		return Skill{}, fmt.Errorf("skill: %s has empty body", path)
 	}
+	if operatorSkill {
+		if !manualSet || !manualValue {
+			return Skill{}, fmt.Errorf("skill: %s operator skill must set disable-model-invocation: true", path)
+		}
+	} else if manualSet && manualValue {
+		return Skill{}, fmt.Errorf("skill: %s lifecycle skill must not set disable-model-invocation: true", path)
+	}
+	s.DisableModelInvocation = manualValue
 	s.Body = body
 	return s, nil
 }
 
-// ValidateTree checks all canonical skills, frontmatter, and Claude symlinks.
+var agentsImportPattern = regexp.MustCompile(`(?:^|[\s@])AGENTS\.md(?:\s|$)`)
+
+func skillNameByte(b byte) bool {
+	return b == '-' || b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func contractMentions(content, name string) bool {
+	for start := 0; start < len(content); {
+		i := strings.Index(content[start:], name)
+		if i < 0 {
+			return false
+		}
+		i += start
+		beforeOK := i == 0 || !skillNameByte(content[i-1])
+		end := i + len(name)
+		afterOK := end == len(content) || !skillNameByte(content[end])
+		if beforeOK && afterOK {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+func requireRealDir(path, rel string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("missing directory %s; restore the canonical skill layout", rel)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%s must be a real directory, not a symlink or file", rel)
+	}
+	return nil
+}
+
+func validateAgentDocs(root string, add func(string, ...any)) {
+	agents := filepath.Join(root, "AGENTS.md")
+	info, err := os.Lstat(agents)
+	if err != nil {
+		add("missing AGENTS.md at the skills root; restore the authoritative agent instructions")
+	} else if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		add("AGENTS.md must be a regular file, not a symlink or directory")
+	} else if data, rerr := os.ReadFile(agents); rerr != nil {
+		add("read AGENTS.md: %v", rerr)
+	} else if strings.TrimSpace(string(data)) == "" {
+		add("AGENTS.md is empty; restore the authoritative agent instructions")
+	}
+
+	claude := filepath.Join(root, "CLAUDE.md")
+	info, err = os.Lstat(claude)
+	if err != nil {
+		add("missing CLAUDE.md at the skills root; restore it with an @AGENTS.md import for Claude Code discovery")
+	} else if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		add("CLAUDE.md must be a regular file, not a symlink or directory")
+	} else if data, rerr := os.ReadFile(claude); rerr != nil {
+		add("read CLAUDE.md: %v", rerr)
+	} else if !agentsImportPattern.Match(data) {
+		add("CLAUDE.md does not import/reference AGENTS.md (for example `@AGENTS.md`) for Claude Code discovery")
+	}
+}
+
+// ValidateTree validates the canonical skill tree before provider dispatch:
+// required metadata, shared contract, relative Claude symlinks, AGENTS.md and
+// CLAUDE.md compatibility, and discovery precedence (declared skills only with
+// canonical .agents/skills links). All problems are reported together with a
+// remediation step.
 func ValidateTree(root string) error {
+	info, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("skill: skills root %s: %w; set DETENT_HOME to the Detent project directory", root, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("skill: skills root %s is not a directory; set DETENT_HOME to the Detent project directory", root)
+	}
+
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+
+	if err := requireRealDir(filepath.Join(root, ".agents"), ".agents"); err != nil {
+		add("%v", err)
+	}
+	skillsDir := filepath.Join(root, ".agents", "skills")
+	if err := requireRealDir(skillsDir, ".agents/skills"); err != nil {
+		add("%v", err)
+	}
+
+	contract := filepath.Join(skillsDir, "CONTRACT.md")
+	if cinfo, cerr := os.Lstat(contract); cerr != nil {
+		add("missing shared contract .agents/skills/CONTRACT.md; restore it from the canonical Detent checkout")
+	} else if cinfo.Mode()&os.ModeSymlink != 0 || !cinfo.Mode().IsRegular() {
+		add(".agents/skills/CONTRACT.md must be a regular file, not a symlink or directory")
+	} else if data, rerr := os.ReadFile(contract); rerr != nil {
+		add("read .agents/skills/CONTRACT.md: %v", rerr)
+	} else if strings.TrimSpace(string(data)) == "" {
+		add(".agents/skills/CONTRACT.md is empty; restore the shared lifecycle skill contract")
+	} else {
+		content := string(data)
+		for _, name := range AllNames() {
+			if !contractMentions(content, name) {
+				add("shared contract .agents/skills/CONTRACT.md does not mention declared skill %q; update the contract", name)
+			}
+		}
+	}
+
 	for _, name := range canonical {
-		if _, err := Load(root, name); err != nil {
-			return err
+		if err := requireRealDir(filepath.Join(skillsDir, name), filepath.ToSlash(filepath.Join(".agents", "skills", name))); err != nil {
+			add("%v", err)
 		}
-		link := filepath.Join(root, ".claude", "skills", name)
-		info, err := os.Lstat(link)
-		if err != nil {
-			return fmt.Errorf("skill: missing Claude symlink %s: %w", link, err)
+		if _, err := loadSkill(root, name, false); err != nil {
+			add("%v", err)
 		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			return fmt.Errorf("skill: %s is not a symlink", link)
+	}
+	for _, name := range operator {
+		if err := requireRealDir(filepath.Join(skillsDir, name), filepath.ToSlash(filepath.Join(".agents", "skills", name))); err != nil {
+			add("%v", err)
 		}
-		target, err := os.Readlink(link)
-		if err != nil {
-			return fmt.Errorf("skill: readlink %s: %w", link, err)
+		if _, err := loadSkill(root, name, true); err != nil {
+			add("%v", err)
 		}
-		if target != filepath.Join("..", "..", ".agents", "skills", name) {
-			return fmt.Errorf("skill: %s points to %q, want canonical relative symlink", link, target)
+	}
+
+	declared := map[string]bool{"CONTRACT.md": true}
+	for _, name := range AllNames() {
+		declared[name] = true
+	}
+	if entries, rerr := os.ReadDir(skillsDir); rerr == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if name == ".DS_Store" || declared[name] {
+				continue
+			}
+			add("unexpected entry .agents/skills/%s; remove it or add it to the declared lifecycle/operator skill sets and contract", name)
 		}
-		resolved, err := filepath.EvalSymlinks(link)
-		if err != nil {
-			return fmt.Errorf("skill: resolve %s: %w", link, err)
+	} else if !os.IsNotExist(rerr) {
+		add("read .agents/skills: %v", rerr)
+	}
+
+	if err := requireRealDir(filepath.Join(root, ".claude"), ".claude"); err != nil {
+		add("%v", err)
+	}
+	claudeSkills := filepath.Join(root, ".claude", "skills")
+	if err := requireRealDir(claudeSkills, ".claude/skills"); err != nil {
+		add("%v", err)
+	}
+	for _, name := range AllNames() {
+		link := filepath.Join(claudeSkills, name)
+		rel := filepath.ToSlash(filepath.Join(".claude", "skills", name))
+		want := filepath.Join("..", "..", ".agents", "skills", name)
+		linfo, lerr := os.Lstat(link)
+		if lerr != nil {
+			add("missing Claude skill symlink %s (run `make install-skills`)", rel)
+			continue
 		}
-		canonicalDir, err := filepath.EvalSymlinks(filepath.Join(root, ".agents", "skills", name))
-		if err != nil {
-			return fmt.Errorf("skill: resolve canonical %s: %w", name, err)
+		if linfo.Mode()&os.ModeSymlink == 0 {
+			add("%s is not a symlink; replace it with a relative symlink to ../../.agents/skills/%s", rel, name)
+			continue
+		}
+		target, rerr := os.Readlink(link)
+		if rerr != nil {
+			add("read Claude skill symlink %s: %v", rel, rerr)
+			continue
+		}
+		if target != want {
+			add("Claude skill symlink %s points to %q, want relative %q; fix it, then run `make install-skills`", rel, target, filepath.ToSlash(want))
+			continue
+		}
+		resolved, rerr := filepath.EvalSymlinks(link)
+		if rerr != nil {
+			add("Claude skill symlink %s is broken: %v; fix it, then run `make install-skills`", rel, rerr)
+			continue
+		}
+		canonicalDir, cerr := filepath.EvalSymlinks(filepath.Join(skillsDir, name))
+		if cerr != nil {
+			continue
 		}
 		if resolved != canonicalDir {
-			return fmt.Errorf("skill: %s resolves to %s, want %s", link, resolved, canonicalDir)
+			add("Claude skill symlink %s resolves to %s, want canonical %s", rel, resolved, canonicalDir)
 		}
+	}
+	claudeAllowed := map[string]bool{}
+	for _, name := range AllNames() {
+		claudeAllowed[name] = true
+	}
+	if entries, rerr := os.ReadDir(claudeSkills); rerr == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if name == ".DS_Store" || claudeAllowed[name] {
+				continue
+			}
+			add("unexpected Claude skill entry .claude/skills/%s; remove it so it cannot shadow canonical skills", name)
+		}
+	} else if !os.IsNotExist(rerr) {
+		add("read .claude/skills: %v", rerr)
+	}
+
+	validateAgentDocs(root, add)
+
+	if len(problems) > 0 {
+		return fmt.Errorf("skill: incompatible skill tree at %s before provider dispatch:\n- %s\nremediation: restore the canonical .agents/skills, .claude/skills, AGENTS.md, and CLAUDE.md files in the Detent checkout, then run `make install-skills` and `make verify-skills`", root, strings.Join(problems, "\n- "))
 	}
 	return nil
 }
