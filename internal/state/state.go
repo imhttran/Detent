@@ -183,6 +183,20 @@ type FaultSpec struct {
 	Used    bool   `json:"used,omitempty"`
 }
 
+// ProviderProfile is a named provider identity/model binding persisted with a
+// workflow so routing overrides survive resume.
+type ProviderProfile struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// ProviderOverride is a task or skill routing override naming the profile used
+// for primary and/or fallback attempts.
+type ProviderOverride struct {
+	Primary  string `json:"primary,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+}
+
 type Pending struct {
 	Kind               string   `json:"kind"` // approval | clarification
 	ApprovalKind       string   `json:"approval_kind,omitempty"`
@@ -213,12 +227,17 @@ type State struct {
 	ReviewerModel    string `json:"reviewer_model,omitempty"`
 	// ReviewerConfigured records whether reviewer bindings were configured when
 	// the workflow started; unset legacy states keep primary review routing.
-	ReviewerConfigured bool   `json:"reviewer_configured,omitempty"`
-	MockScript         string `json:"mock_script,omitempty"`
-	Origin             string `json:"origin"`
-	Status             Status `json:"status"`
-	ApprovalPolicy     string `json:"approval_policy,omitempty"`
-	PlanRevision       int    `json:"plan_revision"`
+	ReviewerConfigured bool `json:"reviewer_configured,omitempty"`
+	// ProviderProfiles, SkillOverrides, and TaskOverrides persist explicit
+	// operator routing configuration for resume.
+	ProviderProfiles map[string]ProviderProfile  `json:"provider_profiles,omitempty"`
+	SkillOverrides   map[string]ProviderOverride `json:"skill_provider_overrides,omitempty"`
+	TaskOverrides    map[string]ProviderOverride `json:"task_provider_overrides,omitempty"`
+	MockScript       string                      `json:"mock_script,omitempty"`
+	Origin           string                      `json:"origin"`
+	Status           Status                      `json:"status"`
+	ApprovalPolicy   string                      `json:"approval_policy,omitempty"`
+	PlanRevision     int                         `json:"plan_revision"`
 	// SourceFingerprint is the SHA-256 identity of the immutable source
 	// baseline manifest captured when the workflow started.
 	SourceFingerprint string `json:"source_fingerprint"`

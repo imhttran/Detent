@@ -210,17 +210,23 @@ func ProviderVersion(ctx context.Context, runner workspace.Runner, cfg Config, p
 	return ClaudeVersion(ctx, runner, cfg)
 }
 
-// RequirePreflight fails closed when no current passing primary preflight
-// record exists; fallback is enabled only when configured, its provider CLI is
-// available, and its own current passing record exists. When a reviewer binding
-// is configured, its own current passing record is also required.
+func passingPreflightRecord(f *PreflightFile, profile, key string) bool {
+	for _, r := range f.Records {
+		if r.Profile == profile && r.Key == key && r.Passed {
+			return true
+		}
+	}
+	return false
+}
+
+// RequirePreflight fails closed when no current passing preflight record exists
+// for the primary profile, a configured reviewer, or any profile explicitly
+// referenced by a routing override. Fallback is enabled only when configured,
+// its provider CLI is available, and every fallback profile that may be
+// dispatched has its own current passing record.
 func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) (fallbackEnabled bool, err error) {
 	cfg = cfg.WithDefaults()
 	if err := cfg.Validate(); err != nil {
-		return false, err
-	}
-	version, err := ProviderVersion(ctx, runner, cfg, ProfilePrimary)
-	if err != nil {
 		return false, err
 	}
 	digest := workspace.SandboxProfileDigest()
@@ -228,50 +234,56 @@ func RequirePreflight(ctx context.Context, runner workspace.Runner, cfg Config) 
 	if err != nil {
 		return false, err
 	}
-	primaryKey := PreflightKey(cfg, ProfilePrimary, version, digest)
-	var primaryOK bool
-	for _, r := range f.Records {
-		if r.Profile == ProfilePrimary && r.Key == primaryKey && r.Passed {
-			primaryOK = true
-		}
-	}
-	if !primaryOK {
-		return false, fmt.Errorf("preflight: current passing primary record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution")
-	}
-	if cfg.ReviewerConfigured() {
-		reviewerVersion, rerr := ProviderVersion(ctx, runner, cfg, ProfileReviewer)
-		if rerr != nil {
-			return false, fmt.Errorf("preflight: reviewer provider unavailable: %s; run `detent preflight` before real provider execution", RedactSecrets(rerr.Error(), secretEnvValues()...))
-		}
-		reviewerKey := PreflightKey(cfg, ProfileReviewer, reviewerVersion, digest)
-		var reviewerOK bool
-		for _, r := range f.Records {
-			if r.Profile == ProfileReviewer && r.Key == reviewerKey && r.Passed {
-				reviewerOK = true
+	verified := map[string]bool{}
+	for _, profile := range cfg.requiredPrimaryProfiles() {
+		version, verr := ProviderVersion(ctx, runner, cfg, profile)
+		if verr != nil {
+			if profile == ProfilePrimary {
+				return false, verr
 			}
+			if profile == ProfileReviewer {
+				return false, fmt.Errorf("preflight: reviewer provider unavailable: %s; run `detent preflight` before real provider execution", RedactSecrets(verr.Error(), secretEnvValues()...))
+			}
+			return false, fmt.Errorf("preflight: %s provider unavailable: %s; run `detent preflight` before real provider execution", profile, RedactSecrets(verr.Error(), secretEnvValues()...))
 		}
-		if !reviewerOK {
-			return false, fmt.Errorf("preflight: current passing reviewer record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution")
+		if !passingPreflightRecord(f, profile, PreflightKey(cfg, profile, version, digest)) {
+			return false, fmt.Errorf("preflight: current passing %s record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution", profile)
 		}
+		verified[profile] = true
 	}
 	if !cfg.FallbackEnabled {
 		return false, nil
 	}
-	fallbackVersion, err := ProviderVersion(ctx, runner, cfg, ProfileFallback)
-	if err != nil {
-		return false, nil
-	}
-	fallbackKey := PreflightKey(cfg, ProfileFallback, fallbackVersion, digest)
-	for _, r := range f.Records {
-		if r.Profile == ProfileFallback && r.Key == fallbackKey && r.Passed {
-			fallbackEnabled = true
+	fallbackEnabled = true
+	for _, profile := range cfg.requiredFallbackProfiles() {
+		if verified[profile] {
+			continue
 		}
+		version, verr := ProviderVersion(ctx, runner, cfg, profile)
+		if verr != nil {
+			if profile == ProfileFallback && !cfg.explicitProfile(profile) {
+				fallbackEnabled = false
+				continue
+			}
+			if profile == ProfileReviewer {
+				return false, fmt.Errorf("preflight: reviewer provider unavailable: %s; run `detent preflight` before real provider execution", RedactSecrets(verr.Error(), secretEnvValues()...))
+			}
+			return false, fmt.Errorf("preflight: %s provider unavailable: %s; run `detent preflight` before real provider execution", profile, RedactSecrets(verr.Error(), secretEnvValues()...))
+		}
+		if !passingPreflightRecord(f, profile, PreflightKey(cfg, profile, version, digest)) {
+			if profile == ProfileFallback && !cfg.explicitProfile(profile) {
+				fallbackEnabled = false
+				continue
+			}
+			return false, fmt.Errorf("preflight: current passing %s record not found (provider/model/args/version/sandbox changed or preflight not run); run `detent preflight` before real provider execution", profile)
+		}
+		verified[profile] = true
 	}
 	return fallbackEnabled, nil
 }
 
-// RunPreflight executes all D7 preflight checks for the configured roles and
-// stores their records under var/preflight.json.
+// RunPreflight executes all D7 preflight checks for configured roles and
+// override-referenced profiles and stores their records under var/preflight.json.
 func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (PreflightFile, error) {
 	if runner == nil {
 		runner = workspace.ExecRunner{}
@@ -285,13 +297,7 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 	file.Version = 1
 	var primaryRecord Record
 	var reviewerRecord Record
-	profiles := []string{ProfilePrimary}
-	if cfg.FallbackEnabled {
-		profiles = append(profiles, ProfileFallback)
-	}
-	if cfg.ReviewerConfigured() {
-		profiles = append(profiles, ProfileReviewer)
-	}
+	profiles := cfg.preflightProfiles()
 	for _, profile := range profiles {
 		var rec Record
 		version, verr := ProviderVersion(ctx, runner, cfg, profile)
@@ -332,6 +338,17 @@ func RunPreflight(ctx context.Context, runner workspace.Runner, cfg Config) (Pre
 	}
 	if cfg.ReviewerConfigured() && !reviewerRecord.Passed {
 		return file, fmt.Errorf("preflight: reviewer profile failed checks; refusing real provider execution")
+	}
+	for _, rec := range file.Records {
+		if rec.Passed || rec.Profile == ProfilePrimary || (rec.Profile == ProfileReviewer && cfg.ReviewerConfigured()) {
+			continue
+		}
+		if rec.Profile == ProfileFallback && !cfg.explicitProfile(rec.Profile) {
+			continue
+		}
+		if cfg.explicitProfile(rec.Profile) {
+			return file, fmt.Errorf("preflight: %s profile failed checks; refusing real provider execution", rec.Profile)
+		}
 	}
 	return file, nil
 }

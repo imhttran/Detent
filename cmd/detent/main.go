@@ -142,6 +142,8 @@ Provider role overrides supported by preflight and run:
   --reviewer-provider <claude|ollama> --reviewer-model <model>
   --fallback-enabled <true|false>
 Precedence: CLI options > process DETENT_* env > operator .env > legacy ORCHESTRATOR_* env > defaults.
+Named provider profiles and task/skill routing overrides (process env or trusted .env):
+  DETENT_PROVIDER_PROFILES  DETENT_SKILL_OVERRIDES  DETENT_TASK_OVERRIDES
 
 Run commands from the target repository root containing detent.json. Human approvals
 and clarifications prompt on stdin and require a TTY; without a TTY the workflow

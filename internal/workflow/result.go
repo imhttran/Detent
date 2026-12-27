@@ -696,12 +696,16 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 	eligible := provider.FallbackEligibleKind(kind) && task.Spec.Skill != "review"
 	canFallback := eligible && !task.NonFallbackable && !task.FallbackUsed && s.st.FallbackEnabled
 	scheduleFallback := func(timing string) error {
+		route, rerr := s.e.routeFor(s.st, task.Spec)
+		if rerr != nil || route.Fallback == "" {
+			return terminal()
+		}
 		task.FallbackUsed = true
 		next := task.Attempts + 1
-		fromProvider, fromModel := s.e.attemptIdentity(s.st, provider.ProfilePrimary)
-		toProvider, toModel := s.e.attemptIdentity(s.st, provider.ProfileFallback)
+		fromProvider, fromModel := s.e.attemptIdentity(s.st, route.Primary)
+		toProvider, toModel := s.e.attemptIdentity(s.st, route.Fallback)
 		detail := map[string]any{
-			"from": "primary", "to": "fallback",
+			"from": route.Primary, "to": route.Fallback,
 			"from_provider": fromProvider, "from_model": fromModel,
 			"provider": toProvider, "model": toModel,
 			"to_provider": toProvider, "to_model": toModel,

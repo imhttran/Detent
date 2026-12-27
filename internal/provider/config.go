@@ -67,12 +67,18 @@ type Config struct {
 	MaxTurns         int
 	MaxCooldown      time.Duration
 	QuotaCooldown    time.Duration
+	// Profiles holds validated operator-defined named provider profiles.
+	Profiles map[string]RoleBinding
+	// SkillOverrides and TaskOverrides select profiles for matching tasks.
+	SkillOverrides map[string]RouteOverride
+	TaskOverrides  map[string]RouteOverride
 }
 
-// RoleBinding is the provider identity and model bound to an execution role.
+// RoleBinding is the provider identity and model bound to an execution role or
+// operator-defined profile.
 type RoleBinding struct {
-	Provider string
-	Model    string
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 // WithDefaults fills unset fields with built-in defaults without changing
@@ -193,6 +199,9 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	if err := c.validateProfilesAndOverrides(); err != nil {
+		return err
+	}
 	if err := validateBinary("claude", c.ClaudeBin, c.Root, c.VarRoot); err != nil {
 		return err
 	}
@@ -249,7 +258,11 @@ func (c Config) Binding(profile string) (RoleBinding, error) {
 			binding = RoleBinding{Provider: c.ReviewerProvider, Model: c.ReviewerModel}
 		}
 	default:
-		return RoleBinding{}, fmt.Errorf("provider: unknown profile %q", profile)
+		var ok bool
+		binding, ok = c.Profiles[profile]
+		if !ok {
+			return RoleBinding{}, fmt.Errorf("provider: unknown profile %q", profile)
+		}
 	}
 	if err := ValidateProviderName(binding.Provider); err != nil {
 		return RoleBinding{}, fmt.Errorf("provider: %s %w", profileLabel(profile), err)
@@ -371,6 +384,9 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 	maxTurnsSetting := resolveSetting("DETENT_MAX_TURNS", intOverride(opts.Overrides.MaxTurns), dotenv, "")
 	maxCooldownSetting := resolveSetting("DETENT_MAX_COOLDOWN", "", dotenv, "")
 	quotaCooldownSetting := resolveSetting("DETENT_QUOTA_COOLDOWN", "", dotenv, "")
+	profilesSetting := resolveSetting("DETENT_PROVIDER_PROFILES", "", dotenv, "")
+	skillOverridesSetting := resolveSetting("DETENT_SKILL_OVERRIDES", "", dotenv, "")
+	taskOverridesSetting := resolveSetting("DETENT_TASK_OVERRIDES", "", dotenv, "")
 	fallbackEnabledOverride := ""
 	if opts.Overrides.FallbackEnabled != nil {
 		fallbackEnabledOverride = strconv.FormatBool(*opts.Overrides.FallbackEnabled)
@@ -426,6 +442,18 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("config: DETENT_FALLBACK_ENABLED (%s): invalid boolean %q", fallbackEnabledSetting.describe(), fallbackEnabledSetting.value)
 	}
+	profiles, err := parseProfilesSetting(profilesSetting.value)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: DETENT_PROVIDER_PROFILES (%s): %w", profilesSetting.describe(), err)
+	}
+	skillOverrides, err := parseOverridesSetting(skillOverridesSetting.value)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: DETENT_SKILL_OVERRIDES (%s): %w", skillOverridesSetting.describe(), err)
+	}
+	taskOverrides, err := parseOverridesSetting(taskOverridesSetting.value)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: DETENT_TASK_OVERRIDES (%s): %w", taskOverridesSetting.describe(), err)
+	}
 
 	timeout := DefaultTaskTimeout
 	if timeoutSetting.value != "" {
@@ -471,6 +499,9 @@ func LoadConfig(opts LoadOptions) (Config, error) {
 		MaxTurns:         maxTurns,
 		MaxCooldown:      maxCooldown,
 		QuotaCooldown:    quotaCooldown,
+		Profiles:         profiles,
+		SkillOverrides:   skillOverrides,
+		TaskOverrides:    taskOverrides,
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
