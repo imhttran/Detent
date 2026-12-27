@@ -586,6 +586,10 @@ func RedactSecrets(s string, extra ...string) string {
 	return s
 }
 
+// RedactAll redacts like RedactSecrets and also removes the secret values
+// currently set in this process environment.
+func RedactAll(s string) string { return RedactSecrets(s, secretEnvValues()...) }
+
 func secretEnvValues() []string {
 	var vals []string
 	for _, k := range []string{"OLLAMA_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
