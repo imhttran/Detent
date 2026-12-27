@@ -5,6 +5,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Git hooks export GIT_DIR and friends; left set, the throwaway `git init`
+# below would operate on (and corrupt) the real repository.
+for v in $(env | sed -n 's/^\(GIT_[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 host="$(go env GOOS)/$(go env GOARCH)"
@@ -27,7 +31,7 @@ ok "clean install reports v0.0.1"
 # reached after the bundled skills were located.
 mkdir "$tmp/target" "$tmp/cfg"
 /bin/cp -R examples/target-repo/. "$tmp/target/"
-(cd "$tmp/target" && git init -q && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -qm init)
+(cd "$tmp/target" && git init -q . && git add -A && git -c user.email=t@example.invalid -c user.name=t commit -qm init)
 out=$(cd "$tmp/target" && env -i HOME="$tmp" PATH=/usr/bin:/bin DETENT_CONFIG_DIR="$tmp/cfg" "$prefix/bin/detent" run --request x 2>&1 || true)
 case "$out" in
   *"cannot locate lifecycle skills"*) fail "installed binary cannot find bundled skills: $out" ;;
