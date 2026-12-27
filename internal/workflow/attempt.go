@@ -165,6 +165,7 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Profile:      info.profile,
 	})
 	res.duration = resp.Duration
+	res.usage = resp.Usage
 	if resp.Provider != "" {
 		res.provider = resp.Provider
 	}

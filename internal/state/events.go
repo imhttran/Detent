@@ -18,6 +18,7 @@ const (
 	EventWorkflowFailed     = "workflow_failed"
 	EventWorkflowStopped    = "workflow_stopped"
 	EventPrompt             = "prompt"
+	EventUsage              = "usage"
 	EventPlan               = "plan"
 	EventTaskStarted        = "task_started"
 	EventTaskExecutionEnded = "task_execution_ended"

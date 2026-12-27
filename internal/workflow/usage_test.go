@@ -1,0 +1,59 @@
+package workflow
+
+import (
+	"context"
+	"testing"
+
+	"github.com/imhttran/Detent/internal/provider"
+	"github.com/imhttran/Detent/internal/state"
+)
+
+func TestUsageEventsRecordOnlyWhatProviderReported(t *testing.T) {
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	base := standardHandler(standardPlan(2, 2))
+	i64 := func(v int64) *int64 { return &v }
+	cost := 0.75
+	prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
+		resp, err := base(ctx, req)
+		switch req.Skill {
+		case "requirements": // provider-reported cost
+			resp.Usage = &provider.Usage{Source: provider.UsageSourceClaudeJSON, ID: "r-req", InputTokens: i64(100), OutputTokens: i64(10), CostUSD: &cost}
+		case "architecture": // tokens only: priced by configuration
+			resp.Usage = &provider.Usage{Source: provider.UsageSourceClaudeJSON, ID: "r-arch", InputTokens: i64(1_000_000), OutputTokens: i64(500_000)}
+		case "planning": // tokens for a model without a configured price
+			resp.Model = "unpriced-model"
+			resp.Usage = &provider.Usage{Source: provider.UsageSourceClaudeJSON, ID: "r-plan", InputTokens: i64(5)}
+		}
+		return resp, err // every other skill reports nothing
+	}}
+	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false)
+	in, out := 3.0, 15.0
+	eng.Config.Pricing = map[string]provider.Price{"mock-model": {InputPerMTok: &in, OutputPerMTok: &out}}
+	res, _ := eng.Run(context.Background(), mockRunOptions(varRoot))
+	events := readEvents(t, varRoot, res.ID)
+
+	byTask := map[string]state.Event{}
+	for _, e := range events {
+		if e.Type == state.EventUsage {
+			byTask[e.Task] = e
+		}
+	}
+	if len(byTask) != 3 {
+		t.Fatalf("usage events for %d tasks, want 3 (silent tasks must record none): %v", len(byTask), byTask)
+	}
+	if d := byTask["requirements"].Detail; d["cost_kind"] != "reported" || d["cost_usd"] != 0.75 || d["usage_source"] != "claude_code_json" {
+		t.Fatalf("reported = %v", d)
+	}
+	if d := byTask["architecture"].Detail; d["cost_kind"] != "estimated" || d["cost_usd"] != 10.5 || d["pricing_model"] != "mock-model" {
+		t.Fatalf("estimated = %v", d)
+	}
+	if d := byTask["planning"].Detail; d["cost_kind"] != "unavailable" || d["cost_usd"] != nil || d["model"] != "unpriced-model" {
+		t.Fatalf("unavailable = %v", d)
+	}
+
+	u := state.ComputeMetrics(events).Usage
+	if u.Attempts != 3 || u.AttemptsWithoutUsage == 0 || u.ReportedCostUSD != 0.75 || u.EstimatedCostUSD != 10.5 || u.CostUnavailableAttempts != 1 {
+		t.Fatalf("metrics usage = %+v", u)
+	}
+}

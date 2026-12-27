@@ -29,6 +29,8 @@ type Response struct {
 	RawStderr  string
 	StdoutPath string
 	StderrPath string
+	// Usage is what the provider reported, if anything; nil means unavailable.
+	Usage *Usage
 }
 
 type TaskProvider interface {

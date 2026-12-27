@@ -851,6 +851,7 @@ type attemptResult struct {
 	finishedAt    time.Time     // execution boundary captured before the batch barrier
 	prompt        *PromptReport // emitted when the result is processed so parallel tasks log in order
 	resp          *provider.Response
+	usage         *provider.Usage // reported even when the attempt then fails
 	perr          *provider.Error
 	fatalErr      error
 	canceled      bool

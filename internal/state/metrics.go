@@ -51,12 +51,14 @@ type Metrics struct {
 	InfrastructureFailures     int               `json:"infrastructure_failures"`
 	AttemptPerformance         Performance       `json:"attempt_performance"`
 	Parallelism                Parallelism       `json:"parallelism"`
+	Usage                      Usage             `json:"usage"`
 	WorkflowDetails            []WorkflowSummary `json:"workflow_details,omitempty"`
 }
 
 type WorkflowSummary struct {
 	OperatorWait OperatorWait   `json:"operator_wait"`
 	Parallelism  Parallelism    `json:"parallelism"`
+	Usage        Usage          `json:"usage"`
 	ID           string         `json:"id"`
 	Name         string         `json:"name,omitempty"`
 	Status       string         `json:"status"`
@@ -398,6 +400,9 @@ func ComputeMetrics(events []Event) Metrics {
 		m.OperatorWait.add(ws.OperatorWait)
 		ws.Parallelism = computeParallelism(a.events)
 		m.Parallelism.add(ws.Parallelism)
+		ws.Usage = computeUsage(a.events)
+		ws.Usage.AttemptsWithoutUsage = max(a.attempts-ws.Usage.Attempts, 0)
+		m.Usage.add(ws.Usage)
 		providerSeconds, verificationSeconds := recordedSeconds(a.events)
 		m.ProviderSeconds += providerSeconds
 		m.VerificationSeconds += verificationSeconds
