@@ -129,6 +129,23 @@ func cleanKeys(in map[string]int, clean func(string) string) map[string]int {
 	return out
 }
 
+// cleanUsageKeys sanitizes the provider/model keys, merging groups whose cleaned
+// keys collide.
+func cleanUsageKeys(in map[string]*UsageTotals, clean func(string) string) map[string]*UsageTotals {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]*UsageTotals, len(in))
+	for k, v := range in {
+		k = clean(k)
+		if out[k] == nil {
+			out[k] = &UsageTotals{}
+		}
+		out[k].add(*v)
+	}
+	return out
+}
+
 // BuildReport derives the report. redact is applied to every free-text field
 // before it is truncated.
 func BuildReport(st *State, events []Event, redact func(string) string) Report {
@@ -164,6 +181,7 @@ func BuildReport(st *State, events []Event, redact func(string) string) Report {
 		// Name and the provider/model keys come straight from event details.
 		ws.Name = rep.Workflow.Name
 		ws.Providers, ws.Models = cleanKeys(ws.Providers, text), cleanKeys(ws.Models, text)
+		ws.Usage.ByProviderModel = cleanUsageKeys(ws.Usage.ByProviderModel, text)
 		rep.Metrics.WorkflowSummary = ws
 	}
 	if st.Issue != nil {
