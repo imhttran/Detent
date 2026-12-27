@@ -2,7 +2,7 @@
 # Install and validate repository-local Claude Code skill symlinks.
 #
 # Default mode creates missing .claude/skills/<name> symlinks. --check validates
-# lifecycle and operator skills, Claude symlinks, and CLAUDE.md without modifying files.
+# lifecycle and operator skills, Claude symlinks, AGENTS.md, and CLAUDE.md without modifying files.
 
 set -eu
 
@@ -18,7 +18,7 @@ Usage: scripts/install-skills.sh [--check]
 Validate lifecycle and operator skills and create any missing relative Claude
 skill symlinks under .claude/skills/ without overwriting conflicts.
 
-  --check       validate lifecycle and operator skills, symlinks, and CLAUDE.md (read-only)
+  --check       validate lifecycle and operator skills, symlinks, AGENTS.md, and CLAUDE.md (read-only)
   -h, --help    show this help
 EOF
 }
@@ -72,6 +72,15 @@ is_operator_skill() {
   return 1
 }
 
+is_canonical_skill() {
+  for ics_name in $CANONICAL_SKILLS; do
+    if [ "$ics_name" = "$1" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 validate_skill_file() {
   vsf_name=$1
   vsf_file=$2
@@ -95,12 +104,18 @@ validate_skill_file() {
       line = $0
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
       if (line ~ /^name:/) {
+        if (name_seen) { bad = "duplicate frontmatter field: name" }
+        name_seen = 1
         name = substr(line, 6)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
       } else if (line ~ /^description:/) {
+        if (description_seen) { bad = "duplicate frontmatter field: description" }
+        description_seen = 1
         description = substr(line, 13)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", description)
       } else if (line ~ /^disable-model-invocation:/) {
+        if (invocation_seen) { bad = "duplicate frontmatter field: disable-model-invocation" }
+        invocation_seen = 1
         invocation = substr(line, 26)
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", invocation)
       }
@@ -128,8 +143,16 @@ validate_skill_file() {
         print "missing description"
         exit 1
       }
+      if (invocation_seen && invocation != "true" && invocation != "false") {
+        print "disable-model-invocation must be true or false"
+        exit 1
+      }
       if (manual == "1" && invocation != "true") {
         print "operator skill must set disable-model-invocation: true"
+        exit 1
+      }
+      if (manual != "1" && invocation == "true") {
+        print "lifecycle skill must not set disable-model-invocation: true"
         exit 1
       }
       if (!body) {
@@ -143,10 +166,19 @@ validate_skill_file() {
 }
 
 validate_canonical() {
+  if [ -L "$repo_root/.agents" ]; then
+    fail "conflicting symlink at .agents (expected a directory)"
+  fi
+  if [ -L "$canonical_root" ]; then
+    fail "conflicting symlink at .agents/skills (expected a directory)"
+  fi
   [ -d "$canonical_root" ] || fail "canonical skills directory not found: .agents/skills"
   for name in $CANONICAL_SKILLS; do
     skill_dir=$canonical_root/$name
     skill_file=$skill_dir/SKILL.md
+    if [ -L "$skill_dir" ]; then
+      fail "canonical skill directory must not be a symlink: .agents/skills/$name"
+    fi
     [ -d "$skill_dir" ] || fail "canonical skill directory missing: .agents/skills/$name"
     if [ -L "$skill_file" ] || [ ! -f "$skill_file" ]; then
       fail "canonical skill file missing or not a regular file: .agents/skills/$name/SKILL.md"
@@ -154,12 +186,21 @@ validate_canonical() {
     [ -s "$skill_file" ] || fail "canonical skill file is empty: .agents/skills/$name/SKILL.md"
     validate_skill_file "$name" "$skill_file"
   done
+  for entry in "$canonical_root"/*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    base=${entry##*/}
+    [ "$base" = "CONTRACT.md" ] && continue
+    is_canonical_skill "$base" || fail "unexpected entry under .agents/skills: $base (remove it or declare it in the lifecycle/operator skill sets)"
+  done
   if [ -L "$contract" ] || [ ! -f "$contract" ]; then
     fail "shared contract missing or not a regular file: .agents/skills/CONTRACT.md"
   fi
   if [ ! -s "$contract" ] || ! grep -q '[^[:space:]]' "$contract"; then
     fail "shared contract is empty: .agents/skills/CONTRACT.md"
   fi
+  for name in $CANONICAL_SKILLS; do
+    grep -Eq "(^|[^[:alnum:]_-])$name([^[:alnum:]_-]|$)" "$contract" || fail "shared contract does not mention declared skill: $name (.agents/skills/CONTRACT.md)"
+  done
 }
 
 validate_claude_paths() {
@@ -209,7 +250,23 @@ check_symlink() {
   return 1
 }
 
+validate_claude_entries() {
+  [ -d "$claude_root" ] || return 0
+  for entry in "$claude_root"/*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    base=${entry##*/}
+    is_canonical_skill "$base" || fail "unexpected Claude skill entry .claude/skills/$base; remove it or declare it so it cannot shadow canonical skills"
+  done
+}
+
 validate_claude_md() {
+  agents_md=$repo_root/AGENTS.md
+  if [ -L "$agents_md" ] || [ ! -f "$agents_md" ]; then
+    fail "AGENTS.md missing or not a regular file"
+  fi
+  if [ ! -s "$agents_md" ] || ! grep -q '[^[:space:]]' "$agents_md"; then
+    fail "AGENTS.md is empty"
+  fi
   claude_md=$repo_root/CLAUDE.md
   if [ -L "$claude_md" ] || [ ! -f "$claude_md" ]; then
     fail "CLAUDE.md missing or not a regular file"
@@ -219,6 +276,7 @@ validate_claude_md() {
 
 validate_canonical
 validate_claude_paths
+validate_claude_entries
 
 if [ "$mode" = check ]; then
   for name in $CANONICAL_SKILLS; do
