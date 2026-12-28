@@ -115,3 +115,6 @@ Post-migration review backlog:
 - Deliver `CONTRACT.md` rules to agents, or drop the claim that they apply.
 - Reject duplicate or wrong-case `detent.json` keys; validate workflow ids for `status`, `resume`, and `apply`.
 - Embed skills in the binary and remove the legacy `ORCHESTRATOR_*` names.
+## 1p. Standalone packaging and distribution (issue #29)
+
+Added `detent version`/`--version` (stamped via `-ldflags -X main.version`; `dev` for source builds), `make dist VERSION=vX.Y.Z` (`scripts/release`, stdlib Go) producing deterministic `detent-<version>-<os>-<arch>.tar.gz` archives for darwin/linux on amd64/arm64 plus the published `install.sh` installer asset with `SHA256SUMS`, and a tag-triggered `release.yml`. Archives bundle the binary with the tracked skill tree; skill discovery resolves executable symlinks, and installed releases auto-discover operator `.env` from the stable install prefix so configuration survives upgrades. Tests cover version output, byte-identical rebuilds, archive/installer contents, clean install from release assets, upgrade with rollback copy, symlink skill discovery, stable prefix `.env` discovery across upgrades, idempotent reinstall, and checksum tamper refusal. Unsigned archives and no Windows support are documented limits; Linux archives use the Landlock/seccomp verification sandbox (D30) when supported. See D31.

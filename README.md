@@ -209,7 +209,7 @@ Configuration resolves in this precedence order (highest first): explicit CLI op
 - **Native Claude identity:** `claude --model <model>` uses the existing Claude Code subscription login. No Anthropic API key is required or read; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are never forwarded.
 - **Ollama identity:** `ollama launch claude --model <model> --yes -- <same Claude Code flags>` runs with an isolated temporary `HOME`, `CLAUDE_CONFIG_DIR`, and `TMPDIR`; global `~/.ollama` and Claude settings are not modified. `OLLAMA_API_KEY` is forwarded only for this identity when present in the process environment.
 - **Mock:** deterministic script provider selected with `--provider mock --mock-script <file>` for automated tests and dry runs, labeled `MOCK`; controlled faults are labeled `CONTROLLED_FAULT`. Error entries accept `timeout`, `unavailable`, `quota`, `policy`, `invalid_output`, or `provider`; quota/unavailable entries may set `retry_after` (Go duration or seconds) and `reset_at` (RFC3339) to exercise cooldown and early-fallback paths deterministically.
-- **`.env` handling:** `make install-config` creates `.env` from the tracked `.env.example` when missing, preserves existing content, sets `0600`, and never touches global shell configuration. `.env` is gitignored; `.env.example` is tracked and contains no credentials. Detent parses `.env` as data (`KEY=value`, comments, optional `export` and quotes); it never sources or executes it, ignores unknown keys, and never copies them into provider environments. The file is loaded only from the trusted Detent configuration directory (`DETENT_CONFIG_DIR`, else `DETENT_HOME`, else an executable ancestor containing `.agents/skills`). `DETENT_CONFIG_DIR`/`DETENT_HOME` and explicit config directories must be absolute; explicit config directories equal to, inside, or symlinked into the target repository or `var/` workspace state are rejected, and `.env` symlinks or non-regular files are refused. An auto-discovered Detent home may equal the checkout root when Detent is run on itself; the target repository or workspace never supplies `.env`.
+- **`.env` handling:** `make install-config` creates `.env` from the tracked `.env.example` when missing, preserves existing content, sets `0600`, and never touches global shell configuration. `.env` is gitignored; `.env.example` is tracked and contains no credentials. Detent parses `.env` as data (`KEY=value`, comments, optional `export` and quotes); it never sources or executes it, ignores unknown keys, and never copies them into provider environments. The file is loaded only from the trusted Detent configuration directory (`DETENT_CONFIG_DIR`, else `DETENT_HOME`, else the stable install prefix `<prefix>` for a binary installed via `<prefix>/bin/detent`, else an executable ancestor containing `.agents/skills`). `DETENT_CONFIG_DIR`/`DETENT_HOME` and explicit config directories must be absolute; explicit config directories equal to, inside, or symlinked into the target repository or `var/` workspace state are rejected, and `.env` symlinks or non-regular files are refused. An auto-discovered Detent home may equal the checkout root when Detent is run on itself; the target repository or workspace never supplies `.env`.
 - **Legacy compatibility:** legacy `ORCHESTRATOR_*` variables are read at precedence level 4. When any legacy setting (role or reviewer model/provider, binary, timeout, max-turns, fallback-enabled, or cooldown) is the effective source and no higher-precedence value overrides a field, unspecified role defaults use the original legacy pairing: primary `claude`/`sonnet`, fallback `ollama`/`deepseek-v4.1-flash:1214-cloud`. Explicit CLI, process `DETENT_*`, or `.env` values still win per field. Legacy bin, timeout, max-turn, fallback-enabled, and cooldown names map directly.
 - **Watcher / LaunchAgent:** Detent has no built-in watcher, daemon, or macOS LaunchAgent. Any external watcher or optional LaunchAgent wrapper must set `DETENT_HOME` (or `DETENT_CONFIG_DIR`) to the same trusted Detent directory and invoke `detent`, so it resolves the same provider configuration; it must not duplicate or inject secrets.
 
@@ -488,6 +488,7 @@ make verify-macos    # macOS Seatbelt sandbox, workspace, process/TTY, and setup
 make install-hooks   # repository-local Git hooks
 make install-skills  # idempotent Claude skill symlinks
 make install-config  # create local .env from .env.example when missing (0600)
+make dist VERSION=vX.Y.Z  # reproducible release archives and SHA256SUMS in dist/
 make verify-skills   # validate skills + symlinks
 make preflight       # build + fail-closed real-provider preflight
 make smoke           # opt-in read-only real-provider smoke tests (quota)
@@ -495,6 +496,32 @@ make verify-stacks   # opt-in sandbox verification of the stack examples (local 
 make clean           # remove build outputs; preserve var/
 git diff --check
 ```
+
+### Installing a release archive
+
+Tagged releases (`vMAJOR.MINOR.PATCH`, built by `.github/workflows/release.yml`) publish one archive per target, `install.sh`, and `SHA256SUMS` (covering the archives and installer):
+
+| Target | Archive | Runtime support |
+| --- | --- | --- |
+| macOS arm64 / amd64 | `detent-<version>-darwin-<arch>.tar.gz` | Full, including the `sandbox-exec` verification sandbox |
+| Linux amd64 / arm64 | `detent-<version>-linux-<arch>.tar.gz` | Full on supported kernels (Linux 6.7+ with Landlock ABI >= 4); verification uses the Landlock/seccomp sandbox and fails closed on unsupported kernels or architectures |
+| Windows | none | Unsupported (the workspace layer needs POSIX `flock`) |
+
+Each archive holds `bin/detent` (static, `CGO_ENABLED=0`) and the tracked skill tree (`.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`), `README.md`, and `.env.example`, so skill discovery works from the unpacked directory without `DETENT_HOME`. The binary resolves symlinks before searching executable ancestors, so a link on `PATH` still finds its skills.
+
+```sh
+VERSION=v1.2.3
+PLAT=darwin-arm64   # or linux-amd64 / linux-arm64 / darwin-amd64
+BASE="https://github.com/imhttran/Detent/releases/download/$VERSION"
+curl -fsSLO "$BASE/install.sh" "$BASE/SHA256SUMS" "$BASE/detent-$VERSION-$PLAT.tar.gz"
+sh ./install.sh "detent-$VERSION-$PLAT.tar.gz" "$HOME/.local/share/detent"   # checks SHA256SUMS beside the archive
+export PATH="$HOME/.local/share/detent/bin:$PATH"
+detent version                                   # detent v1.2.3 (go1.27.5 darwin/arm64)
+```
+
+`install.sh` verifies the archive against the `SHA256SUMS` beside it, unpacks it to `<prefix>/releases/<name>`, and atomically repoints `<prefix>/bin/detent`. Installing a newer archive is the upgrade path; earlier releases stay in `<prefix>/releases` for rollback (delete them manually). It writes only under the prefix and never edits shell or global configuration. For an installed release, the trusted configuration directory is the stable install prefix: place the operator `.env` at `<prefix>/.env` (copy the archive's `.env.example` there) so provider, model, and GitHub settings survive upgrades; `DETENT_CONFIG_DIR` and `DETENT_HOME` still override discovery. Provider CLIs and authentication remain operator setup.
+
+Build archives locally with `make dist VERSION=v1.2.3` (`dist/`, gitignored). Builds use `-trimpath`, a fixed archive order, ownership and mode, and a timestamp from `SOURCE_DATE_EPOCH` (else the HEAD commit time), so the same source and Go toolchain produce byte-identical archives (`go test ./scripts/release` checks two consecutive builds on one host). Limitations: checksums protect against corruption and tampering only when `SHA256SUMS` is obtained over a trusted channel separate from the archive; archives are not signed or notarized and carry no provenance attestation; cross-host reproducibility is expected but not tested.
 
 - Pre-commit checks only the staged index for whitespace errors and conflict markers without modifying or restaging files; pre-push runs `make verify` and, on macOS, `make verify-macos`. Deletion-only branch pushes skip verification, and pushes whose changed paths are all `.githooks/pre-push` or `scripts/pre-push.test.sh` run shell syntax checks and `make test-scripts` instead; every other push runs the full gates (see [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md)).
 - GitHub Actions runs `make verify-linux` (the complete platform-independent gate, including real Linux sandbox integration tests on Linux) on Ubuntu for every pull request, without provider credentials. macOS CI (`make verify-macos`) does not run on pull requests; start it on demand with `gh workflow run macos.yml --ref <branch>` (or the Actions tab), and it runs for release tags. Before merging, run `make verify-macos` locally on a Mac against the final pull request head and record the commit SHA in the pull request; for an allowlist-only diff (`.githooks/pre-push`, `scripts/pre-push.test.sh`), record the targeted `make test-scripts` result instead. See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for the verification split; optimizing workflow steps does not eliminate GitHub-hosted runner allocation delays. Live-provider `make smoke` verification is opt-in and never runs in CI.

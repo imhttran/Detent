@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -63,6 +64,9 @@ func (a *answerList) Set(v string) error {
 	return nil
 }
 
+// version is stamped at release build time with -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -77,6 +81,9 @@ func run(args []string) int {
 	switch cmd {
 	case "help", "-h", "--help":
 		usage(os.Stdout)
+		return 0
+	case "version", "--version":
+		fmt.Printf("detent %s (%s %s/%s)\n", version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
 	case "preflight":
 		return cmdPreflight(rest)
@@ -121,6 +128,7 @@ func usage(w *os.File) {
 	fmt.Fprintf(w, `Usage: detent <command> [flags]
 
 Commands:
+  version                   Print the Detent version and build platform
   preflight                 Validate provider authentication, confinement, and sandbox (fail closed)
   run --request <text|@file> | --issue <owner>/<repo>#<number> [--issue-publish] [--github-mock <file>]
       [--name <name>] [--approval-policy strict|standard|bounded_autonomous] [--provider claude|mock] [--mock-script <file>]
@@ -210,6 +218,10 @@ func skillsRoot() (string, error) {
 		return abs, nil
 	}
 	if exe, err := os.Executable(); err == nil {
+		// An installed symlink on PATH must find the skills beside the real binary.
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
 		dir := filepath.Dir(exe)
 		for i := 0; i < 4; i++ {
 			if hasSkills(dir) {

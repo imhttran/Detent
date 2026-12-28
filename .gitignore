@@ -1,6 +1,7 @@
 # Go build outputs and reports
 bin/
 build/
+dist/
 *.test
 coverage.out
 

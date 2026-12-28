@@ -47,11 +47,27 @@ func resolveConfigDirStrict() (string, configDirSource, error) {
 	if err != nil {
 		return "", configDirExecutable, nil
 	}
+	return resolveConfigDirForExecutable(exe), configDirExecutable, nil
+}
+
+// resolveConfigDirForExecutable returns the auto-discovered trusted
+// configuration directory for an executable path. Installed releases use the
+// stable install prefix (the parent of the <prefix>/bin/detent symlink) so an
+// operator .env survives release upgrades; source checkouts and unpacked
+// archives fall back to the executable ancestor containing the canonical skill
+// tree.
+func resolveConfigDirForExecutable(exe string) string {
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	if prefix, ok := installedConfigDir(exe); ok {
+		return prefix
+	}
 	dir := filepath.Dir(exe)
 	for i := 0; i < 4; i++ {
 		marker := filepath.Join(dir, ".agents", "skills", "CONTRACT.md")
 		if info, err := os.Stat(marker); err == nil && info.Mode().IsRegular() {
-			return dir, configDirExecutable, nil
+			return dir
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -59,7 +75,31 @@ func resolveConfigDirStrict() (string, configDirSource, error) {
 		}
 		dir = parent
 	}
-	return "", configDirExecutable, nil
+	return ""
+}
+
+// installedConfigDir reports the stable install prefix when exe is a Detent
+// binary under a release layout and an ancestor has the installer's
+// <prefix>/bin/detent symlink.
+func installedConfigDir(exe string) (string, bool) {
+	if filepath.Base(exe) != "detent" {
+		return "", false
+	}
+	dir := filepath.Dir(exe)
+	for i := 0; i < 5; i++ {
+		link := filepath.Join(dir, "bin", "detent")
+		if info, err := os.Lstat(link); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if _, err := os.Stat(link); err == nil {
+				return dir, true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", false
 }
 
 func canonicalPath(p string) string {

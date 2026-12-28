@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -574,5 +575,17 @@ func TestReportOutcomeFailurePrintsRecovery(t *testing.T) {
 	out, _ := io.ReadAll(r)
 	if code != 1 || !strings.Contains(string(out), "detent resume wf-1") || !strings.Contains(string(out), "detent timeline wf-1") {
 		t.Fatalf("code=%d recovery output missing: %q", code, out)
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	old := version
+	version = "v1.2.3"
+	defer func() { version = old }()
+	for _, arg := range []string{"version", "--version"} {
+		out, _, code := captureOutput(t, func() int { return run([]string{arg}) })
+		if code != 0 || !strings.HasPrefix(out, "detent v1.2.3 (go") || !strings.Contains(out, runtime.GOOS+"/"+runtime.GOARCH) {
+			t.Fatalf("%s: code=%d out=%q", arg, code, out)
+		}
 	}
 }

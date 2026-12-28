@@ -9,7 +9,7 @@ MACOS_SANDBOX ?= /usr/bin/sandbox-exec
 GO_FILES = $(shell find . -name '*.go' -type f -not -path './bin/*' -not -path './var/*' -not -path './examples/*')
 GO_LINT = test -z "$$(gofmt -l $(GO_FILES))" && $(GO) vet ./...
 
-.PHONY: verify-stacks help build run format lint test race coverage race-coverage verify verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
+.PHONY: dist verify-stacks help build run format lint test race coverage race-coverage verify verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
 
 help: ## Display available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -75,8 +75,11 @@ verify-macos: ## Run macOS-specific verification (requires macOS with Seatbelt s
 verify: ## Run the complete local verification gate
 	$(MAKE) verify-linux
 
+dist: ## Build reproducible release archives and SHA256SUMS in dist/ (VERSION=vX.Y.Z)
+	$(GO) run ./scripts/release -version "$(VERSION)" -out dist
+
 clean: ## Remove build artifacts (runtime data under var/ is preserved)
-	rm -rf $(BIN_DIR) build coverage.out
+	rm -rf $(BIN_DIR) build dist coverage.out
 
 install-hooks: ## Configure repository-local Git hooks
 	git config --local core.hooksPath .githooks
@@ -95,6 +98,7 @@ test-scripts: ## Run tests for repository setup scripts
 	sh scripts/install-skills.test.sh
 	sh scripts/pre-push.test.sh
 	sh scripts/ci-workflows.test.sh
+	sh scripts/install.test.sh
 
 setup: ## Configure repository-local hooks, Claude skills, and local .env
 	$(MAKE) install-hooks
