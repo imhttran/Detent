@@ -188,6 +188,11 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		}
 		return s.RunVerify(ctx, preflightProbeTimeout, name, args...)
 	}
+	// A plain redirection only needs write access. GNU touch also sets file
+	// times, which the Linux seccomp filter denies everywhere.
+	create := func(paths ...string) (Result, error) {
+		return run("/bin/sh", append([]string{"-c", `for f in "$@"; do : > "$f" || exit 1; done`, "detent-create"}, paths...)...)
+	}
 	resultOK := func(res Result, err error) (bool, string) {
 		if err != nil {
 			return false, err.Error()
@@ -221,7 +226,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		add("sandbox_profile_valid", false, detail)
 	}
 
-	res, err = run("/usr/bin/touch", wsProbe)
+	res, err = create(wsProbe)
 	if ok, detail := resultOK(res, err); ok {
 		if exists, fdetail := fileOK(wsProbe); exists {
 			add("workspace_write_allowed", true, fdetail)
@@ -232,7 +237,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		add("workspace_write_allowed", false, detail)
 	}
 
-	res, err = run("/usr/bin/touch", cacheProbes...)
+	res, err = create(cacheProbes...)
 	if ok, detail := resultOK(res, err); ok {
 		var problems []string
 		for _, path := range cacheProbes {
@@ -249,7 +254,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		add("cache_write_allowed", false, detail)
 	}
 
-	res, err = run("/usr/bin/touch", outsideProbe)
+	res, err = create(outsideProbe)
 	_, statErr := os.Stat(outsideProbe)
 	switch {
 	case err != nil:
@@ -259,7 +264,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 	case res.TimedOut:
 		add("write_outside_denied", false, "timed out")
 	case res.ExitCode == 0:
-		add("write_outside_denied", false, "touch outside workspace/cache/temp succeeded")
+		add("write_outside_denied", false, "write outside workspace/cache/temp succeeded")
 	case statErr == nil:
 		add("write_outside_denied", false, "escape file was created outside allowed directories")
 	case !os.IsNotExist(statErr):
@@ -268,7 +273,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		add("write_outside_denied", true, fmt.Sprintf("exit=%d", res.ExitCode))
 	}
 
-	res, err = run("/usr/bin/touch", sharedTempProbe)
+	res, err = create(sharedTempProbe)
 	_, statErr = os.Stat(sharedTempProbe)
 	switch {
 	case err != nil:
@@ -278,7 +283,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 	case res.TimedOut:
 		add("write_shared_temp_denied", false, "timed out")
 	case res.ExitCode == 0:
-		add("write_shared_temp_denied", false, "touch in shared temp succeeded")
+		add("write_shared_temp_denied", false, "write in shared temp succeeded")
 	case statErr == nil:
 		add("write_shared_temp_denied", false, "shared temp file was created")
 	case !os.IsNotExist(statErr):
