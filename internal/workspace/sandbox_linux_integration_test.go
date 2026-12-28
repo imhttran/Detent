@@ -3,13 +3,17 @@
 package workspace
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -150,5 +154,127 @@ func TestLinuxSandboxDeniesMetadataMutationOutsideRoots(t *testing.T) {
 	info, err := os.Stat(outside)
 	if err != nil || info.Mode().Perm() != 0o644 || !info.ModTime().Equal(past) {
 		t.Fatalf("outside file metadata changed: %v %v", info, err)
+	}
+}
+
+// TestLinuxSandboxDeniesTCPListen proves a sandboxed process cannot listen on
+// TCP, including listen() on an unbound socket that makes the kernel assign a
+// port without a Landlock-checked bind(), so an outside peer cannot connect.
+func TestLinuxSandboxDeniesTCPListen(t *testing.T) {
+	if os.Getenv("RUN_SANDBOX_VERIFY") != "1" {
+		t.Skip("set RUN_SANDBOX_VERIFY=1 to run Linux sandbox integration tests")
+	}
+	if err := SandboxSupported(); err != nil {
+		t.Fatalf("verification sandbox unavailable: %v", err)
+	}
+	_, _, ws := createSandboxIntegrationWorkspace(t, "sandbox-listen")
+	sb, err := NewSandbox(ws)
+	if err != nil {
+		t.Fatalf("sandbox: %v", err)
+	}
+	ctx := context.Background()
+	python, err := sb.ResolveExecutable("python3")
+	if err != nil {
+		t.Skipf("python3 is not on the sandbox PATH: %v", err)
+	}
+	if err := sb.CheckExecutable(ctx, python); err != nil {
+		t.Fatalf("python3 not executable in sandbox: %v", err)
+	}
+	// On a denial the script prints the errno and exits 7. If listen ever
+	// succeeds, it reports the kernel-assigned port and accepts one connection
+	// so the test can try the outside peer connection.
+	const script = `import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    s.listen(1)
+except OSError as e:
+    print(f"listen-denied {e}", flush=True)
+    sys.exit(7)
+port = s.getsockname()[1]
+print(f"listening {port}", flush=True)
+s.settimeout(5)
+try:
+    conn, _ = s.accept()
+except OSError as e:
+    print(f"no-peer {e}", flush=True)
+    sys.exit(8)
+data = conn.recv(32)
+conn.sendall(b"pong")
+conn.close()
+sys.exit(0 if data else 9)
+`
+	wrapped, err := sandboxWrappedCommand(sb.Profile, sb.CacheEnv(), python, "-c", script)
+	if err != nil {
+		t.Fatalf("wrap sandbox command: %v", err)
+	}
+	cmd := exec.Command(wrapped.Name, wrapped.Args...)
+	cmd.Dir = ws.Dir
+	cmd.Env = wrapped.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sandboxed python: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+	var waitErr error
+	waited := false
+	wait := func() error {
+		if !waited {
+			waited = true
+			waitErr = <-waitCh
+		}
+		return waitErr
+	}
+	defer func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		wait()
+	}()
+	lineCh := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdout)
+		if scanner.Scan() {
+			lineCh <- scanner.Text()
+		}
+		close(lineCh)
+	}()
+	var line string
+	select {
+	case l, ok := <-lineCh:
+		if !ok {
+			t.Fatalf("sandboxed listen produced no output: err=%v stderr=%q", wait(), stderr.String())
+		}
+		line = l
+	case <-time.After(10 * time.Second):
+		t.Fatalf("sandboxed listen did not report a result; stderr=%q", stderr.String())
+	}
+	if strings.HasPrefix(line, "listening ") {
+		portStr := strings.TrimPrefix(line, "listening ")
+		port, convErr := strconv.Atoi(portStr)
+		if convErr != nil {
+			t.Fatalf("sandboxed listen reported invalid port %q", line)
+		}
+		conn, dialErr := net.DialTimeout("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 3*time.Second)
+		if dialErr == nil {
+			_, _ = conn.Write([]byte("probe"))
+			buf := make([]byte, 4)
+			n, _ := conn.Read(buf)
+			_ = conn.Close()
+			t.Fatalf("outside peer exchanged %q with sandboxed listener on port %d", buf[:n], port)
+		}
+		t.Fatalf("sandboxed listen was allowed on port %d (outside dial: %v)", port, dialErr)
+	}
+	if !strings.HasPrefix(line, "listen-denied ") || !strings.Contains(line, "Operation not permitted") {
+		t.Fatalf("sandboxed listen = %q, want permission denial; stderr=%q", line, stderr.String())
+	}
+	if err := wait(); err == nil {
+		t.Fatalf("sandboxed listen exited 0; output=%q", line)
+	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 7 {
+		t.Fatalf("sandboxed listen exit = %v, want 7; output=%q stderr=%q", err, line, stderr.String())
 	}
 }

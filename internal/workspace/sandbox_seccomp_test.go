@@ -69,6 +69,13 @@ var metadataSyscalls = map[string][]uint32{
 	"arm64": {52, 53, 54, 55, 88, 5, 6, 7, 14, 15, 16, 452},
 }
 
+// listenSyscalls must be denied: listen() on an unbound TCP socket makes the
+// kernel assign a port and accept peers without a Landlock-checked bind().
+var listenSyscalls = map[string]uint32{
+	"amd64": 50,
+	"arm64": 201,
+}
+
 func TestSeccompFilterPolicy(t *testing.T) {
 	allow := uint32(seccompRetAllow)
 	deny := seccompRetErrno | uint32(errnoPermission)
@@ -108,6 +115,7 @@ func TestSeccompFilterPolicy(t *testing.T) {
 		}{
 			{"foreign arch", seccompData{nr: 1000, arch: arch.auditArch ^ 0x1000}},
 			{"x32 syscall", seccompData{nr: x32SyscallBit | arch.socketNR, arch: arch.auditArch}},
+			{"listen", seccompData{nr: listenSyscalls[archName], arch: arch.auditArch}},
 			{"udp socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, 2, 17}}},
 			{"raw socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, 3, 17}}},
 			{"sctp stream socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 132}}},
@@ -135,6 +143,14 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			if !found {
 				t.Errorf("%s: metadata syscall %d is not denied", archName, nr)
 			}
+		}
+		listenNR := listenSyscalls[archName]
+		found := false
+		for _, d := range arch.deniedSyscalls {
+			found = found || d == listenNR
+		}
+		if !found {
+			t.Errorf("%s: listen syscall %d is not denied", archName, listenNR)
 		}
 		for _, nr := range arch.deniedSyscalls {
 			if got := evalSeccompFilter(t, filter, seccompData{nr: nr, arch: arch.auditArch}); got != deny {
