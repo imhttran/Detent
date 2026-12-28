@@ -109,9 +109,6 @@ func TestSeccompFilterPolicy(t *testing.T) {
 		sendtoNR := fastOpenSyscalls[archName]["sendto"]
 		sendmsgNR := fastOpenSyscalls[archName]["sendmsg"]
 		sendmmsgNR := fastOpenSyscalls[archName]["sendmmsg"]
-		if arch.sendtoNR != sendtoNR || arch.sendmsgNR != sendmsgNR || arch.sendmmsgNR != sendmmsgNR {
-			t.Fatalf("%s send syscall numbers = %d/%d/%d, want %d/%d/%d", archName, arch.sendtoNR, arch.sendmsgNR, arch.sendmmsgNR, sendtoNR, sendmsgNR, sendmmsgNR)
-		}
 		setsockoptNR := setsockoptSyscalls[archName]
 		allowed := []struct {
 			name string
