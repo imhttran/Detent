@@ -43,10 +43,15 @@ func probePathAllowed(sb *workspace.Sandbox, path string) bool {
 	return workspace.EnsureWithin(sb.WorkspaceDir, path) == nil || workspace.EnsureWithin(sb.CacheDir, path) == nil
 }
 
+// createProbeScript is the exact script preflight must use to create files. It
+// is repeated here so that a change, such as a return to touch (which sets file
+// times and fails under the Linux sandbox with GNU coreutils), fails on any host.
+const createProbeScript = `for f in "$@"; do : > "$f" || exit 1; done`
+
 // createProbePaths returns the paths a file-creation probe writes, or nil for
 // any other command.
 func createProbePaths(exe string, args []string) []string {
-	if exe == "/bin/sh" && len(args) > 3 && args[0] == "-c" && args[2] == "detent-create" {
+	if exe == "/bin/sh" && len(args) > 3 && args[0] == "-c" && args[1] == createProbeScript && args[2] == "detent-create" {
 		return args[3:]
 	}
 	return nil
