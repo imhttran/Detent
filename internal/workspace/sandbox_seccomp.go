@@ -29,6 +29,7 @@ const (
 	socketTypeMask = 0xfff7f7ff
 	ipprotoTCP     = 6
 	msgFastOpen    = 0x20000000
+	tcpULP         = 31
 )
 
 const (
@@ -56,12 +57,13 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 	switch goarch {
 	case "amd64":
 		return seccompArch{
-			socketNR:   41,
-			ioctlNR:    16,
-			sendtoNR:   44,
-			sendmsgNR:  46,
-			sendmmsgNR: 307,
-			auditArch:  auditArchX86_64,
+			socketNR:     41,
+			ioctlNR:      16,
+			sendtoNR:     44,
+			sendmsgNR:    46,
+			sendmmsgNR:   307,
+			setsockoptNR: 54,
+			auditArch:    auditArchX86_64,
 			deniedSyscalls: []uint32{
 				50,  // listen
 				90,  // chmod
@@ -107,12 +109,13 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 		}, nil
 	case "arm64":
 		return seccompArch{
-			socketNR:   198,
-			ioctlNR:    29,
-			sendtoNR:   206,
-			sendmsgNR:  211,
-			sendmmsgNR: 269,
-			auditArch:  auditArchAArch64,
+			socketNR:     198,
+			ioctlNR:      29,
+			sendtoNR:     206,
+			sendmsgNR:    211,
+			sendmmsgNR:   269,
+			setsockoptNR: 208,
+			auditArch:    auditArchAArch64,
 			deniedSyscalls: []uint32{
 				201, // listen
 				5,   // setxattr
@@ -161,6 +164,7 @@ type seccompArch struct {
 	sendtoNR       uint32
 	sendmsgNR      uint32
 	sendmmsgNR     uint32
+	setsockoptNR   uint32
 	auditArch      uint32
 	deniedSyscalls []uint32
 }
@@ -279,6 +283,10 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendtoNR, "sendtoflags", "")
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendmsgNR, "sendmsgflags", "")
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendmmsgNR, "sendmmsgflags", "")
+	// TCP_ULP "smc" replaces a TCP socket with an SMC socket whose connect()
+	// opens TCP internally. Kernels where Landlock checks sk_is_tcp() skip that
+	// socket. No ULP is useful without TCP connections, so deny them all.
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.setsockoptNR, "sockopt", "")
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.socketNR, "socket", "allow")
 	a.label("sendtoflags")
 	a.emit(bpfLD|bpfW|bpfABS, 40) // args[3]: flags (the kernel uses the low 32 bits)
@@ -292,6 +300,11 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	a.emit(bpfLD|bpfW|bpfABS, 40) // args[3]: flags (the kernel uses the low 32 bits)
 	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
 	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	a.label("sockopt")
+	a.emit(bpfLD|bpfW|bpfABS, 24) // args[1]: level
+	a.jump(bpfJMP|bpfJEQ|bpfK, ipprotoTCP, "", "allow")
+	a.emit(bpfLD|bpfW|bpfABS, 32) // args[2]: option name
+	a.jump(bpfJMP|bpfJEQ|bpfK, tcpULP, "deny", "allow")
 	a.label("socket")
 	a.emit(bpfLD|bpfW|bpfABS, 16) // args[0]: domain
 	a.jump(bpfJMP|bpfJEQ|bpfK, afUnix, "allow", "")

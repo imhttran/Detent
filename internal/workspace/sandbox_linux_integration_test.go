@@ -293,7 +293,8 @@ sys.exit(0 if data else 9)
 // MSG_FASTOPEN are denied inside the real Linux sandbox and cannot reach an
 // outside TCP listener. Kernels before the Landlock TCP Fast Open fix
 // (33cb713db016, upstream v7.2) do not check MSG_FASTOPEN on connect, so the
-// seccomp filter denies the flag itself.
+// seccomp filter denies the flag itself. It also proves TCP_ULP is denied, since
+// converting the socket to SMC avoids the Landlock connect check on some kernels.
 func TestLinuxSandboxDeniesTCPFastOpen(t *testing.T) {
 	if os.Getenv("RUN_SANDBOX_VERIFY") != "1" {
 		t.Skip("set RUN_SANDBOX_VERIFY=1 to run Linux sandbox integration tests")
@@ -329,6 +330,7 @@ failed = False
 for name, attempt in (
     ("sendto", lambda s: s.sendto(b"probe", 0x20000000, addr)),
     ("sendmsg", lambda s: s.sendmsg([b"probe"], [], 0x20000000, addr)),
+    ("ulp", lambda s: s.setsockopt(socket.IPPROTO_TCP, 31, b"smc")),
 ):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -351,7 +353,7 @@ sys.exit(1 if failed else 0)
 	if res.ExitCode != 0 || res.TimedOut {
 		t.Fatalf("sandboxed fast open was not denied: res=%+v", res)
 	}
-	for _, name := range []string{"sendto-denied", "sendmsg-denied"} {
+	for _, name := range []string{"sendto-denied", "sendmsg-denied", "ulp-denied"} {
 		if !strings.Contains(res.Stdout, name+" errno=1") {
 			t.Fatalf("sandboxed fast open output missing %s EPERM: stdout=%q stderr=%q", name, res.Stdout, res.Stderr)
 		}
