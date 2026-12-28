@@ -2,7 +2,9 @@
 
 Related: [PRD](PRD.md), [DECISIONS](DECISIONS.md), [README](../README.md), [AGENTS](../AGENTS.md).
 
-## 1. Completed migration
+## 1. Completed migration and delivered work
+
+Section 1 is the migration; sections 1a-1p record each later issue (what shipped, with the decision or requirement that owns the detail).
 
 Detent was extracted from its previous monorepo into a standalone Go project:
 
@@ -11,12 +13,12 @@ Detent was extracted from its previous monorepo into a standalone Go project:
 3. Added `detent.json` target configuration for verification commands, reports, authorized write scopes, extra protected paths, and brownfield paths.
 4. Removed monorepo-specific module paths, verification commands, report paths, workflow scenarios, write scopes, and source repository references.
 5. Generalized verification, infrastructure-failure classification, brownfield detection, policy checks, and prompts to be target-agnostic.
-6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the macOS verification sandbox. Added Go, Java, Rust, and Python `detent.json` examples under `examples/stacks` with deterministic config checks and an opt-in macOS sandbox test (`make verify-stacks`); Rust is unvalidated where the toolchain is not on the sandbox PATH.
+6. Added a minimal language-independent example target repository and deterministic mock script, plus an end-to-end CLI test using the platform verification sandbox. Added Go, Java, Rust, and Python `detent.json` examples under `examples/stacks` with deterministic config checks and an opt-in sandbox test (`make verify-stacks`); Rust is unvalidated where the toolchain is not on the sandbox PATH.
 7. Established standalone Makefile, CI, `.gitignore`, `.editorconfig`, hooks, skills, and consolidated documentation.
 
 ## 1a. Engine simplification (issue #9)
 
-Simplified the workflow engine (issue #9) without changing behavior: split the 2,289-line `engine.go` into `lifecycle.go`, `attempt.go`, `result.go`, and `checkpoint.go`; removed dead `attemptInfo` fields and redundant branches; routed the six unrecoverable task failures through one function and the format, verify, and verify_all failures through one handler; and reduced `processAttemptResult` from 169 lines (cyclomatic complexity 49) to 65 lines (23). Behavior is pinned by golden event and state traces in `internal/workflow/testdata/golden`; regenerate them only for a deliberate behavior change (`go test ./internal/workflow -run TestGoldenTraces -update`). Total production code grew by 31 lines (9,490 to 9,521, 0.33%) and the engine files by 31 lines (2,289 to 2,320, 1.35%); the gain is lower per-function complexity and clearer ownership, not size. The 38 golden scenarios do not cover planted Claude settings or provider ignore-rule violations (covered separately by `hardening_test.go`), resuming a failed workflow (`reopenFailedTasks`), two tasks awaiting a decision in one parallel batch, or exhausted-fallback failures in `prepareBatch`; the golden hashes are masked, so a change to what is hashed is caught only through approval-binding behavior.
+Simplified the workflow engine (issue #9) without changing behavior: split the 2,289-line `engine.go` into `lifecycle.go`, `attempt.go`, `result.go`, and `checkpoint.go`; removed dead `attemptInfo` fields and redundant branches; routed the six unrecoverable task failures through one function and the format, verify, and verify_all failures through one handler; and reduced `processAttemptResult` from 169 lines (cyclomatic complexity 49) to 65 lines (23). Behavior is pinned by golden event and state traces in `internal/workflow/testdata/golden`; regenerate them only for a deliberate behavior change (`go test ./internal/workflow -run TestGoldenTraces -update`). At the time of the change, production code grew by 31 lines (0.33%) and the engine files by 31 lines (1.35%); the gain is lower per-function complexity and clearer ownership, not size. The 38 golden scenarios do not cover planted Claude settings or provider ignore-rule violations (covered separately by `hardening_test.go`), resuming a failed workflow (`reopenFailedTasks`), two tasks awaiting a decision in one parallel batch, or exhausted-fallback failures in `prepareBatch`; the golden hashes are masked, so a change to what is hashed is caught only through approval-binding behavior.
 
 ## 1b. Human-readable workflow names (issue #10)
 
@@ -72,37 +74,62 @@ Added read-only `detent graph <workflow-id|name> [--format mermaid|json]`, built
 
 ## 1o. Cross-platform verification sandboxing (issue #30)
 
-Replaced the macOS-only sandbox with explicit platform backends and fail-closed capability checks (D30). macOS keeps the Seatbelt profile with targeted denials and runtime probes. Linux uses an unprivileged re-exec helper that applies `PR_SET_NO_NEW_PRIVS`, a Landlock ABI >= 4 allowlist (system roots read/execute, workspace/cache/temp read/write, selected devices, TCP bind/connect denied on all addresses) and a seccomp filter (denies non-native compat/x32 syscall tables, UDP/raw/non-TCP socket protocols, ptrace/process_vm, mount API/namespace entry, bpf, io_uring, and path-based chmod/chown/utime) before replacing itself with the configured command; no writable profile file is used. Unsupported operating systems, kernels, and architectures fail closed; Linux requires amd64 or arm64 and Linux 6.7+ with Landlock enabled. Provider and workflow preflight now probe profile validity, workspace/cache writes, denied outside/shared-temp writes, denied external and Ollama TCP connections (with permission-denial evidence and zero accepted connections), and sandboxed executable visibility, with Linux path-membership checks; provider preflight additionally probes read denial with a canary. Deterministic tests cover profile/spec validation, seccomp filter policy evaluation, probe failures, and preflight behavior; opt-in integration tests cover baseline verification, confinement, process cleanup, real toolchain execution (Python), Linux `/proc` secret isolation and UDP denial, and standalone CLI workflows on both platforms. Preflight digests include platform backend identity (Linux includes architecture), so existing `detent preflight` records must be refreshed after upgrading.
+Replaced the macOS-only sandbox with explicit platform backends and fail-closed capability checks (D30). macOS keeps the Seatbelt profile with targeted denials and runtime probes. Linux uses an unprivileged re-exec helper that applies `PR_SET_NO_NEW_PRIVS`, a Landlock ABI >= 4 allowlist (system roots read/execute, workspace/cache/temp read/write, selected devices, TCP bind/connect denied on all addresses) and a seccomp filter (denies non-native compat/x32 syscall tables, UDP/raw/non-TCP socket protocols, ptrace/process_vm, mount API/namespace entry, bpf, io_uring, and path- and fd-based chmod/chown/utime, xattr set/remove, and inode-flag ioctls; see D30) before replacing itself with the configured command; no writable profile file is used. Unsupported operating systems, kernels, and architectures fail closed; Linux requires amd64 or arm64 and Linux 6.7+ with Landlock enabled. Provider and workflow preflight now probe profile validity, workspace/cache writes, denied outside/shared-temp writes, denied external and Ollama TCP connections (with permission-denial evidence and zero accepted connections), and sandboxed executable visibility, with Linux path-membership checks; provider preflight additionally probes read denial with a canary. Deterministic tests cover profile/spec validation, seccomp filter policy evaluation, probe failures, and preflight behavior; opt-in integration tests cover baseline verification, confinement, process cleanup, real toolchain execution (Python), Linux `/proc` secret isolation and UDP denial, and standalone CLI workflows on both platforms. Preflight digests include platform backend identity (Linux includes architecture), so existing `detent preflight` records must be refreshed after upgrading.
+
+## 1p. Standalone packaging and distribution (issue #29)
+
+Added `detent version`/`--version` (stamped via `-ldflags -X main.version`; `dev` for source builds), `make dist VERSION=vX.Y.Z` (`scripts/release`, stdlib Go) producing deterministic `detent-<version>-<os>-<arch>.tar.gz` archives for darwin/linux on amd64/arm64 plus the published `install.sh` installer asset with `SHA256SUMS`, and a tag-triggered `release.yml`. Archives bundle the binary with the tracked skill tree; skill discovery resolves executable symlinks, and installed releases auto-discover operator `.env` from the stable install prefix so configuration survives upgrades. Tests cover version output, byte-identical rebuilds, archive/installer contents, clean install from release assets, upgrade with rollback copy, symlink skill discovery, stable prefix `.env` discovery across upgrades, idempotent reinstall, and checksum tamper refusal. Unsigned archives and no Windows support are documented limits; Linux archives use the Landlock/seccomp verification sandbox (D30) when supported. See D31.
+
+## 1q. Approval reuse and empty-diff skip (issue #2)
+
+Reuse of an unchanged task approval and skipping approval for an empty diff, disabled under `strict`. See D19 and PRD FR-4.
+
+## 1r. One-shot workflow execution (issue #11)
+
+`detent run`/`resume` is the single documented entry point through release readiness, pausing only at approval/clarification checkpoints, safe stop, or failure. `Engine.Progress` writes generic `progress:` lines (task started/completed/failed, retry, fallback, replan) to stderr without provider output, and failed runs print a `Recovery:` line naming `detent timeline`/`status`/`resume`. Progress is task-level only; gates are unchanged.
+
+## 1s. Metrics, usage, timeline, and report (issues #22-#27)
+
+Provider performance by origin/provider/model/profile/skill with latency distributions and recovery rates (#22, `internal/state/performance.go`); provider-reported token usage and cost with reported, estimated, and unavailable cost kept separate (#23, `usage.go`); operator wait for approvals and clarifications (#24, `waits.go`); observed concurrency with labeled critical-path and potential-parallelism estimates (#25, `parallel.go`); `detent timeline` (#26, `timeline.go`); and `detent report` (#27, `report.go`). All are derived from `events.jsonl`; see PRD FR-8. Filters, time windows, and telemetry export (#28) are parked (section 3).
+
+## 1t. Verification and workflow-cost improvements (issues #17, #54, #55, #57, #73, #74, #91)
+
+Language-independent verification examples (`examples/stacks`, `make verify-stacks`, #17); parallel independent workflow tests and golden scenarios (#54); one combined race-and-coverage test pass in `make verify` (#55); no duplicate full gate runs in `project-pickup` (#57); preflight diagnostics for sandbox and Claude fallback failures (#73, #74); Go toolchain 1.27.5 (#91). See D14, D15, and `docs/GIT-WORKFLOW.md`.
 
 ## 2. Current verification gates
 
-- `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass for tests, race detection, and coverage, and build verification.
-- `make install-hooks`: repository-local `core.hooksPath=.githooks`.
-- `make install-skills`: idempotent relative skill symlink installation.
+- `make verify` (alias of `make verify-linux`): the complete platform-independent gate used by Ubuntu CI and the release workflow: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass, and build verification; on Linux it also runs the real Landlock/seccomp sandbox integration tests.
+- `make verify-macos`: macOS-only checks (Seatbelt sandbox, workspace/process/TTY, setup-script portability). Run locally by the pre-push hook and recorded against the final PR head; macOS CI is on demand and for release tags only (D14, D15, `docs/GIT-WORKFLOW.md`).
+- `make install-hooks`, `make install-skills`, `make install-config`: repository-local hooks, idempotent skill symlinks, and `.env` creation.
+- `make dist VERSION=vX.Y.Z`: reproducible release archives (D31). `make verify-stacks`: opt-in stack-example sandbox verification.
 - `make smoke`: opt-in read-only real-provider smoke test; consumes provider quota and is never run automatically.
-- `make preflight`: fail-closed real-provider and sandbox preflight before real-provider workflow execution.
+- `make preflight`: builds and runs the fail-closed real-provider and sandbox preflight inside the Detent checkout; run `detent preflight` from a target repository root for that target.
 - Deterministic tests must not require network, credentials, or local machine state; real-sandbox integration tests are opt-in (`RUN_SANDBOX_VERIFY=1`) on macOS and run in `make verify-linux` on Linux, while the standalone CLI test skips only when the host platform sandbox is unsupported.
 
-## 3. Deferred roadmap
+## 3. Roadmap status
 
-The following enhancements are explicitly deferred and are **not implemented** in this standalone migration. Backlog management is handled separately; no GitHub issues were created as part of the migration.
+Every backlog issue is closed. Items marked **Implemented** are delivered (sections 1a-1t and the cited decisions). Items marked **Parked** were closed as not planned: Detent is staying small and focused on working one issue end to end, and each can be reopened if a concrete need appears. Parked items are not implemented and have no design commitment.
 
-| Item                                                 | Status   | Scope summary                                                                                                                      |
-| ---------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| GitHub Issues and pull request integration           | Implemented | Explicit issue input and authorized progress/result comments (issue #15, D25) plus explicitly approved branch/PR delivery and CI/review status reporting (issue #16, D27); issue edits remain out of scope. |
-| Improved one-shot execution                          | Deferred | Refine provider one-shot prompt/result handling and diagnostics without adding a custom agent loop.                                |
-| Noninteractive clarification                         | Implemented | Operator-side answer submission with a per-checkpoint token bound to workflow, revision, task, round, and question identity (issue #12, D4). |
-| Workflow visualization                               | Implemented | Read-only local `detent graph <workflow-id|name> [--format mermaid|json]` from the persisted validated plan and state (issue #13, D29). |
-| Advanced metrics and provider performance comparison | Partial  | Attempt outcome, latency, recovery, observed concurrency, and labeled critical-path/potential-parallelism estimates are implemented; per-workflow Markdown/JSON export (`detent report`) is implemented; filters and comparison reporting remain. |
-| Cross-platform sandboxing                            | Implemented | macOS Seatbelt and Linux Landlock ABI >= 4 + seccomp verification sandboxes with fail-closed capability probes and documented limits (issue #30, D30). |
-| HTTP API and dashboard                               | Deferred | Optional operator API/UI outside the current CLI-only design.                                                                      |
-| Distributed execution                                | Deferred | Multi-host scheduling or shared state beyond the single-writer local store.                                                        |
-| Adaptive model routing                               | Deferred | Dynamic model selection based on measured performance, availability, or cost; explicit operator-configured profiles and task/skill routing overrides are implemented (issue #21, D28). |
+| Item | Status | Scope summary |
+| --- | --- | --- |
+| GitHub Issues and pull request integration | Implemented | Issue input and authorized comments (#15, D25); approved branch/PR delivery and status reporting (#16, D27). Issue edits remain out of scope. |
+| One-shot execution | Implemented | Single documented run entry point, progress lines, and recovery output (#11, section 1r). |
+| Noninteractive clarification | Implemented | Operator answers bound to a per-checkpoint token (#12, D4). |
+| Workflow visualization | Implemented | Read-only `detent graph` (#13, D29). |
+| Metrics and provider performance | Implemented | Performance, token usage/cost, wait times, parallelism, timeline, and report (#22-#27, section 1s). |
+| Metrics filters, time windows, telemetry export | Parked | #28. |
+| Cross-platform sandboxing | Implemented | macOS Seatbelt and Linux Landlock + seccomp with fail-closed probes (#30, D30). |
+| Standalone distribution | Implemented | Reproducible archives and checksum-verified install (#29, D31). |
+| Reusable workflow templates | Parked | #14. |
+| EGM integration as a Detent feature | Parked | #19. EGM remains optional, external, read-only review (D9, D17). |
+| Pluggable workflow persistence | Parked | #31. State stays local JSON/JSONL. |
+| HTTP API and dashboard | Parked | #32. Outside the CLI-only design. |
+| Distributed execution | Parked | #33. State is a single-writer local store. |
+| Adaptive model routing | Parked | #34. Explicit operator-configured profiles and task/skill overrides are implemented (#21, D28). |
 
 ## 4. Near-term follow-ups (not scheduled)
 
 - Track Apple's deprecation of `sandbox-exec` and evaluate a supported macOS replacement if one becomes available without containers or signing requirements.
-- Expand metrics reporting while keeping event-derived calculation and local state semantics.
 
 Post-migration review backlog:
 
@@ -115,6 +142,3 @@ Post-migration review backlog:
 - Deliver `CONTRACT.md` rules to agents, or drop the claim that they apply.
 - Reject duplicate or wrong-case `detent.json` keys; validate workflow ids for `status`, `resume`, and `apply`.
 - Embed skills in the binary and remove the legacy `ORCHESTRATOR_*` names.
-## 1p. Standalone packaging and distribution (issue #29)
-
-Added `detent version`/`--version` (stamped via `-ldflags -X main.version`; `dev` for source builds), `make dist VERSION=vX.Y.Z` (`scripts/release`, stdlib Go) producing deterministic `detent-<version>-<os>-<arch>.tar.gz` archives for darwin/linux on amd64/arm64 plus the published `install.sh` installer asset with `SHA256SUMS`, and a tag-triggered `release.yml`. Archives bundle the binary with the tracked skill tree; skill discovery resolves executable symlinks, and installed releases auto-discover operator `.env` from the stable install prefix so configuration survives upgrades. Tests cover version output, byte-identical rebuilds, archive/installer contents, clean install from release assets, upgrade with rollback copy, symlink skill discovery, stable prefix `.env` discovery across upgrades, idempotent reinstall, and checksum tamper refusal. Unsigned archives and no Windows support are documented limits; Linux archives use the Landlock/seccomp verification sandbox (D30) when supported. See D31.

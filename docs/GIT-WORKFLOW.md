@@ -1,3 +1,7 @@
+# Git Workflow
+
+Related: [AGENTS](../AGENTS.md), [DECISIONS](DECISIONS.md) (D14, D15), [README](../README.md).
+
 ## Git Branching and Workspace Isolation
 
 ### Protected main branch
@@ -113,7 +117,7 @@ Reviewers and the operator should not merge a pull request whose recorded SHA di
 
 Agents do not change branch protection or rulesets. The operator should configure the "Protected main" ruleset as follows:
 
-- Enable enforcement (it is currently disabled).
+- Verify the ruleset is enforced.
 - Require the status check `Verify Go module (ubuntu-latest)` and keep "Require branches to be up to date before merging" on.
 - Do not require `Verify Go module (macos-latest)`: it does not run on pull requests, so requiring it would block every merge.
 - Optionally require the pull request description to carry the macOS verification record (or the allowlist-only hook check result), using a pull request review or template; GitHub cannot verify local runs.
