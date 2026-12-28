@@ -36,6 +36,7 @@ One row per delivered backlog issue. The linked decision or requirement owns the
 | #16 | GitHub pull request delivery and status | D27, FR-11 |
 | #17 | Go, Java, Rust, and Python verification examples (Rust not validated) | [README](../README.md#known-limitations) |
 | #18 | Skill discovery and compatibility validation | D9, D10, FR-9 |
+| #20 | Bounded task context with provenance, redaction, and size reporting | [README](../README.md#task-context) |
 | #21 | Provider bindings, named profiles, and task/skill routing | D6, D28, FR-3 |
 | #22-#27 | Provider performance, token usage and cost, operator waits, observed concurrency, `detent timeline`, and `detent report` | FR-8 |
 | #29 | Release archives and installer | D31, FR-9 |
