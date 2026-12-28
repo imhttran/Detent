@@ -102,3 +102,37 @@ func TestLinuxSandboxCheckExecutableRejectsOutsidePath(t *testing.T) {
 		t.Fatalf("CheckExecutable outside roots = %v, want readable-roots error", err)
 	}
 }
+
+func TestLinuxSandboxDeniesMetadataMutationOutsideRoots(t *testing.T) {
+	if os.Getenv("RUN_SANDBOX_VERIFY") != "1" {
+		t.Skip("set RUN_SANDBOX_VERIFY=1 to run Linux sandbox integration tests")
+	}
+	if err := SandboxSupported(); err != nil {
+		t.Fatalf("verification sandbox unavailable: %v", err)
+	}
+	_, target, ws := createSandboxIntegrationWorkspace(t, "sandbox-metadata")
+	outside := filepath.Join(target, "operator-owned.txt")
+	writeTargetFile(t, target, "operator-owned.txt", "x", 0o644)
+	past := time.Unix(946684800, 0)
+	if err := os.Chtimes(outside, past, past); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := NewSandbox(ws)
+	if err != nil {
+		t.Fatalf("sandbox: %v", err)
+	}
+	ctx := context.Background()
+	for _, argv := range [][]string{
+		{"/bin/chmod", "000", outside},
+		{"/usr/bin/touch", "-t", "202001010000", outside},
+	} {
+		res, err := sb.RunVerify(ctx, 30*time.Second, argv[0], argv[1:]...)
+		if err != nil || res.ExitCode == 0 {
+			t.Fatalf("%v inside the sandbox: res=%+v err=%v", argv, res, err)
+		}
+	}
+	info, err := os.Stat(outside)
+	if err != nil || info.Mode().Perm() != 0o644 || !info.ModTime().Equal(past) {
+		t.Fatalf("outside file metadata changed: %v %v", info, err)
+	}
+}

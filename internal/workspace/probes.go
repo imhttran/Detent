@@ -91,6 +91,20 @@ func RunSandboxProbes(ctx context.Context, runner Runner, baseDir string) []Prob
 	}
 	add("read_user_denied", denied, readDetail)
 
+	meta := filepath.Join(outside, "metadata.txt")
+	if err := os.WriteFile(meta, []byte("m"), 0o644); err != nil {
+		add("metadata_mutation_outside_denied", false, err.Error())
+	} else {
+		past := time.Unix(946684800, 0)
+		_ = os.Chtimes(meta, past, past)
+		chmodRes, chmodErr := run("/bin/chmod", "000", meta)
+		touchRes, touchErr := run("/usr/bin/touch", "-t", "202001010000", meta)
+		info, statErr := os.Stat(meta)
+		passed = networkDenied(chmodRes, chmodErr) && networkDenied(touchRes, touchErr) &&
+			statErr == nil && info.Mode().Perm() == 0o644 && info.ModTime().Equal(past)
+		add("metadata_mutation_outside_denied", passed, fmt.Sprintf("chmod_exit=%d touch_exit=%d stat_err=%v", chmodRes.ExitCode, touchRes.ExitCode, statErr))
+	}
+
 	sharedTemp := filepath.Join(sharedTempProbePath(), fmt.Sprintf("detent-preflight-%d-%d.tmp", os.Getpid(), preflightProbeSeq.Add(1)))
 	r, err = run("/bin/sh", "-c", fmt.Sprintf("printf x > %q", sharedTemp))
 	_, statErr = os.Stat(sharedTemp)

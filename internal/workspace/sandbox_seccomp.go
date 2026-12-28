@@ -35,12 +35,27 @@ func linuxSandboxArch() (seccompArch, error) {
 func linuxArchFor(goarch string) (seccompArch, error) {
 	// Denied syscalls close cross-process and mount-based escape routes:
 	// ptrace/process_vm, mount API and namespace entry, bpf, and io_uring.
+	// They also deny the path-based chmod/chown/utime family: Landlock does not
+	// govern metadata changes and seccomp cannot inspect paths, so these could
+	// alter operator-owned files outside the writable roots. fd-based variants
+	// (fchmod, fchown, futimens) stay allowed because an fd cannot be opened for
+	// a path Landlock denies.
 	switch goarch {
 	case "amd64":
 		return seccompArch{
-			socketNR:  41,
-			auditArch: auditArchX86_64,
+			socketNR:    41,
+			utimensatNR: 280,
+			auditArch:   auditArchX86_64,
 			deniedSyscalls: []uint32{
+				90,  // chmod
+				92,  // chown
+				94,  // lchown
+				132, // utime
+				235, // utimes
+				260, // fchownat
+				261, // futimesat
+				268, // fchmodat
+				452, // fchmodat2
 				101, // ptrace
 				155, // pivot_root
 				161, // chroot
@@ -63,9 +78,13 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 		}, nil
 	case "arm64":
 		return seccompArch{
-			socketNR:  198,
-			auditArch: auditArchAArch64,
+			socketNR:    198,
+			utimensatNR: 88,
+			auditArch:   auditArchAArch64,
 			deniedSyscalls: []uint32{
+				53,  // fchmodat
+				54,  // fchownat
+				452, // fchmodat2
 				39,  // umount2
 				40,  // mount
 				41,  // pivot_root
@@ -93,6 +112,7 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 
 type seccompArch struct {
 	socketNR       uint32
+	utimensatNR    uint32 // allowed only with a NULL path (futimens)
 	auditArch      uint32
 	deniedSyscalls []uint32
 }
@@ -195,6 +215,12 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	for _, nr := range arch.deniedSyscalls {
 		a.jump(bpfJMP|bpfJEQ|bpfK, nr, "deny", "")
 	}
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.utimensatNR, "", "notutime")
+	a.emit(bpfLD|bpfW|bpfABS, 24) // args[1]: pathname, low word
+	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "", "deny")
+	a.emit(bpfLD|bpfW|bpfABS, 28) // pathname, high word
+	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	a.label("notutime")
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.socketNR, "", "allow")
 	a.emit(bpfLD|bpfW|bpfABS, 16) // args[0]: domain
 	a.jump(bpfJMP|bpfJEQ|bpfK, afUnix, "allow", "")
