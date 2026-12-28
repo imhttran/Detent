@@ -76,6 +76,13 @@ var listenSyscalls = map[string]uint32{
 	"arm64": 201,
 }
 
+// fastOpenSyscalls are allowed except when MSG_FASTOPEN is set: the flag can
+// open a TCP connection without a Landlock-checked connect() on older kernels.
+var fastOpenSyscalls = map[string]map[string]uint32{
+	"amd64": {"sendto": 44, "sendmsg": 46, "sendmmsg": 307},
+	"arm64": {"sendto": 206, "sendmsg": 211, "sendmmsg": 269},
+}
+
 func TestSeccompFilterPolicy(t *testing.T) {
 	allow := uint32(seccompRetAllow)
 	deny := seccompRetErrno | uint32(errnoPermission)
@@ -91,6 +98,12 @@ func TestSeccompFilterPolicy(t *testing.T) {
 		if len(filter) == 0 || len(filter) > 4096 {
 			t.Fatalf("%s filter length = %d", archName, len(filter))
 		}
+		sendtoNR := fastOpenSyscalls[archName]["sendto"]
+		sendmsgNR := fastOpenSyscalls[archName]["sendmsg"]
+		sendmmsgNR := fastOpenSyscalls[archName]["sendmmsg"]
+		if arch.sendtoNR != sendtoNR || arch.sendmsgNR != sendmsgNR || arch.sendmmsgNR != sendmmsgNR {
+			t.Fatalf("%s send syscall numbers = %d/%d/%d, want %d/%d/%d", archName, arch.sendtoNR, arch.sendmsgNR, arch.sendmmsgNR, sendtoNR, sendmsgNR, sendmmsgNR)
+		}
 		allowed := []struct {
 			name string
 			data seccompData
@@ -103,6 +116,9 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"ioctl TCGETS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, 0x5401}}},
 			{"ioctl whose command equals the socket nr", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, uint64(arch.socketNR)}}},
 			{"inet6 tcp with flags", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, sockStream | 0x80000 | 0x800, ipprotoTCP}}},
+			{"sendto without MSG_FASTOPEN", seccompData{nr: sendtoNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, 0x40}}},
+			{"sendmsg without MSG_FASTOPEN", seccompData{nr: sendmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0x40}}},
+			{"sendmmsg without MSG_FASTOPEN", seccompData{nr: sendmmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, 0x40}}},
 		}
 		for _, tc := range allowed {
 			if got := evalSeccompFilter(t, filter, tc.data); got != allow {
@@ -116,6 +132,10 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"foreign arch", seccompData{nr: 1000, arch: arch.auditArch ^ 0x1000}},
 			{"x32 syscall", seccompData{nr: x32SyscallBit | arch.socketNR, arch: arch.auditArch}},
 			{"listen", seccompData{nr: listenSyscalls[archName], arch: arch.auditArch}},
+			{"sendto MSG_FASTOPEN", seccompData{nr: sendtoNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, msgFastOpen}}},
+			{"sendmsg MSG_FASTOPEN", seccompData{nr: sendmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, msgFastOpen}}},
+			{"sendmmsg MSG_FASTOPEN", seccompData{nr: sendmmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, msgFastOpen}}},
+			{"sendto MSG_FASTOPEN with other flags", seccompData{nr: sendtoNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, msgFastOpen | 0x40}}},
 			{"udp socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, 2, 17}}},
 			{"raw socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, 3, 17}}},
 			{"sctp stream socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 132}}},

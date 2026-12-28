@@ -288,3 +288,75 @@ sys.exit(0 if data else 9)
 		t.Fatalf("sandboxed listen exit = %v, want 7; output=%q stderr=%q", waitErr, line, stderr.String())
 	}
 }
+
+// TestLinuxSandboxDeniesTCPFastOpen proves sendto and sendmsg with
+// MSG_FASTOPEN are denied inside the real Linux sandbox and cannot reach an
+// outside TCP listener. Kernels before the Landlock TCP Fast Open fix
+// (33cb713db016, upstream v7.2) do not check MSG_FASTOPEN on connect, so the
+// seccomp filter denies the flag itself.
+func TestLinuxSandboxDeniesTCPFastOpen(t *testing.T) {
+	if os.Getenv("RUN_SANDBOX_VERIFY") != "1" {
+		t.Skip("set RUN_SANDBOX_VERIFY=1 to run Linux sandbox integration tests")
+	}
+	if err := SandboxSupported(); err != nil {
+		t.Fatalf("verification sandbox unavailable: %v", err)
+	}
+	_, _, ws := createSandboxIntegrationWorkspace(t, "sandbox-fast-open")
+	sb, err := NewSandbox(ws)
+	if err != nil {
+		t.Fatalf("sandbox: %v", err)
+	}
+	ctx := context.Background()
+	python, err := sb.ResolveExecutable("python3")
+	if err != nil {
+		t.Skipf("python3 is not on the sandbox PATH: %v", err)
+	}
+	if err := sb.CheckExecutable(ctx, python); err != nil {
+		t.Fatalf("python3 not executable in sandbox: %v", err)
+	}
+	listener, accepts, started := startAcceptCounter("127.0.0.1:0")
+	if !started {
+		t.Fatal("start outside TCP listener")
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	// The seccomp filter must deny MSG_FASTOPEN with EPERM (errno 1) for both
+	// sendto and sendmsg, regardless of whether the kernel also blocks it.
+	const script = `import socket, sys
+port = int(sys.argv[1])
+addr = ("127.0.0.1", port)
+failed = False
+for name, attempt in (
+    ("sendto", lambda s: s.sendto(b"probe", 0x20000000, addr)),
+    ("sendmsg", lambda s: s.sendmsg([b"probe"], [], 0x20000000, addr)),
+):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        attempt(s)
+    except OSError as e:
+        print(f"{name}-denied errno={e.errno} {e.strerror}", flush=True)
+        if e.errno != 1:
+            failed = True
+    else:
+        print(f"{name}-allowed", flush=True)
+        failed = True
+    finally:
+        s.close()
+sys.exit(1 if failed else 0)
+`
+	res, err := sb.RunVerify(ctx, 30*time.Second, python, "-c", script, strconv.Itoa(port))
+	if err != nil {
+		t.Fatalf("sandboxed fast open: %v", err)
+	}
+	if res.ExitCode != 0 || res.TimedOut {
+		t.Fatalf("sandboxed fast open was not denied: res=%+v", res)
+	}
+	for _, name := range []string{"sendto-denied", "sendmsg-denied"} {
+		if !strings.Contains(res.Stdout, name+" errno=1") {
+			t.Fatalf("sandboxed fast open output missing %s EPERM: stdout=%q stderr=%q", name, res.Stdout, res.Stderr)
+		}
+	}
+	if got := accepts.Load(); got != 0 {
+		t.Fatalf("outside TCP listener accepted %d connection(s) from sandboxed MSG_FASTOPEN", got)
+	}
+}

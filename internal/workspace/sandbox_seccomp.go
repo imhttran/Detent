@@ -28,6 +28,7 @@ const (
 	sockStream     = 1
 	socketTypeMask = 0xfff7f7ff
 	ipprotoTCP     = 6
+	msgFastOpen    = 0x20000000
 )
 
 const (
@@ -55,9 +56,12 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 	switch goarch {
 	case "amd64":
 		return seccompArch{
-			socketNR:  41,
-			ioctlNR:   16,
-			auditArch: auditArchX86_64,
+			socketNR:   41,
+			ioctlNR:    16,
+			sendtoNR:   44,
+			sendmsgNR:  46,
+			sendmmsgNR: 307,
+			auditArch:  auditArchX86_64,
 			deniedSyscalls: []uint32{
 				50,  // listen
 				90,  // chmod
@@ -103,9 +107,12 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 		}, nil
 	case "arm64":
 		return seccompArch{
-			socketNR:  198,
-			ioctlNR:   29,
-			auditArch: auditArchAArch64,
+			socketNR:   198,
+			ioctlNR:    29,
+			sendtoNR:   206,
+			sendmsgNR:  211,
+			sendmmsgNR: 269,
+			auditArch:  auditArchAArch64,
 			deniedSyscalls: []uint32{
 				201, // listen
 				5,   // setxattr
@@ -151,6 +158,9 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 type seccompArch struct {
 	socketNR       uint32
 	ioctlNR        uint32
+	sendtoNR       uint32
+	sendmsgNR      uint32
+	sendmmsgNR     uint32
 	auditArch      uint32
 	deniedSyscalls []uint32
 }
@@ -261,7 +271,28 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	}
 	a.emit(bpfLD|bpfW|bpfABS, 0) // restore nr for the checks below
 	a.label("notioctl")
-	a.jump(bpfJMP|bpfJEQ|bpfK, arch.socketNR, "", "allow")
+	// sendto/sendmsg/sendmmsg with MSG_FASTOPEN can open a TCP connection
+	// without connect(). Landlock only added a socket_sendmsg check in
+	// 33cb713db016 (upstream v7.2), so kernels before the fix or backport let
+	// it bypass the connect restriction. seccomp cannot inspect socket types,
+	// so deny the flag on every socket type.
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendtoNR, "sendtoflags", "")
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendmsgNR, "sendmsgflags", "")
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendmmsgNR, "sendmmsgflags", "")
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.socketNR, "socket", "allow")
+	a.label("sendtoflags")
+	a.emit(bpfLD|bpfW|bpfABS, 40) // args[3]: flags (the kernel uses the low 32 bits)
+	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
+	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	a.label("sendmsgflags")
+	a.emit(bpfLD|bpfW|bpfABS, 32) // args[2]: flags (the kernel uses the low 32 bits)
+	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
+	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	a.label("sendmmsgflags")
+	a.emit(bpfLD|bpfW|bpfABS, 40) // args[3]: flags (the kernel uses the low 32 bits)
+	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
+	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	a.label("socket")
 	a.emit(bpfLD|bpfW|bpfABS, 16) // args[0]: domain
 	a.jump(bpfJMP|bpfJEQ|bpfK, afUnix, "allow", "")
 	a.jump(bpfJMP|bpfJEQ|bpfK, afNetlink, "allow", "")
