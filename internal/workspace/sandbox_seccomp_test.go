@@ -1,0 +1,151 @@
+package workspace
+
+import (
+	"encoding/binary"
+	"testing"
+)
+
+type seccompData struct {
+	nr   uint32
+	arch uint32
+	args [6]uint64
+}
+
+func encodeSeccompData(d seccompData) []byte {
+	buf := make([]byte, 64)
+	binary.LittleEndian.PutUint32(buf[0:4], d.nr)
+	binary.LittleEndian.PutUint32(buf[4:8], d.arch)
+	for i, arg := range d.args {
+		binary.LittleEndian.PutUint64(buf[16+i*8:16+i*8+8], arg)
+	}
+	return buf
+}
+
+func evalSeccompFilter(t *testing.T, filter []sockFilter, data seccompData) uint32 {
+	t.Helper()
+	buf := encodeSeccompData(data)
+	pc := 0
+	var acc uint32
+	for steps := 0; steps < 1024; steps++ {
+		if pc < 0 || pc >= len(filter) {
+			t.Fatalf("seccomp filter pc out of range: %d", pc)
+		}
+		ins := filter[pc]
+		switch ins.Code {
+		case bpfLD | bpfW | bpfABS:
+			if int(ins.K)+4 > len(buf) {
+				t.Fatalf("seccomp load out of range: %d", ins.K)
+			}
+			acc = binary.LittleEndian.Uint32(buf[ins.K : ins.K+4])
+			pc++
+		case bpfJMP | bpfJEQ | bpfK:
+			if acc == ins.K {
+				pc += 1 + int(ins.Jt)
+			} else {
+				pc += 1 + int(ins.Jf)
+			}
+		case bpfJMP | bpfJGE | bpfK:
+			if acc >= ins.K {
+				pc += 1 + int(ins.Jt)
+			} else {
+				pc += 1 + int(ins.Jf)
+			}
+		case bpfALU | bpfAND | bpfK:
+			acc &= ins.K
+			pc++
+		case bpfRET | bpfK:
+			return ins.K
+		default:
+			t.Fatalf("unexpected opcode %#x at %d", ins.Code, pc)
+		}
+	}
+	t.Fatal("seccomp filter did not return")
+	return 0
+}
+
+// metadataSyscalls lists mode/owner/time/xattr mutators that must stay denied.
+var metadataSyscalls = map[string][]uint32{
+	"amd64": {90, 91, 92, 93, 94, 132, 235, 260, 261, 268, 280, 188, 189, 190, 197, 198, 199, 452},
+	"arm64": {52, 53, 54, 55, 88, 5, 6, 7, 14, 15, 16, 452},
+}
+
+func TestSeccompFilterPolicy(t *testing.T) {
+	allow := uint32(seccompRetAllow)
+	deny := seccompRetErrno | uint32(errnoPermission)
+	for _, archName := range []string{"amd64", "arm64"} {
+		arch, err := linuxArchFor(archName)
+		if err != nil {
+			t.Fatalf("linuxArchFor(%q): %v", archName, err)
+		}
+		filter, err := buildSeccompFilter(arch)
+		if err != nil {
+			t.Fatalf("buildSeccompFilter(%s): %v", archName, err)
+		}
+		if len(filter) == 0 || len(filter) > 4096 {
+			t.Fatalf("%s filter length = %d", archName, len(filter))
+		}
+		allowed := []struct {
+			name string
+			data seccompData
+		}{
+			{"non-socket syscall", seccompData{nr: 1000, arch: arch.auditArch}},
+			{"unix socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afUnix, sockStream}}},
+			{"netlink socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afNetlink, 3}}},
+			{"inet tcp socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, ipprotoTCP}}},
+			{"inet default protocol", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 0}}},
+			{"ioctl TCGETS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, 0x5401}}},
+			{"ioctl whose command equals the socket nr", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, uint64(arch.socketNR)}}},
+			{"inet6 tcp with flags", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, sockStream | 0x80000 | 0x800, ipprotoTCP}}},
+		}
+		for _, tc := range allowed {
+			if got := evalSeccompFilter(t, filter, tc.data); got != allow {
+				t.Errorf("%s %s = %#x, want allow %#x", archName, tc.name, got, allow)
+			}
+		}
+		denied := []struct {
+			name string
+			data seccompData
+		}{
+			{"foreign arch", seccompData{nr: 1000, arch: arch.auditArch ^ 0x1000}},
+			{"x32 syscall", seccompData{nr: x32SyscallBit | arch.socketNR, arch: arch.auditArch}},
+			{"udp socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, 2, 17}}},
+			{"raw socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, 3, 17}}},
+			{"sctp stream socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 132}}},
+			{"packet socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{17, 3, 0}}},
+			{"ioctl FS_IOC_SETFLAGS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIocSetFlags}}},
+			{"ioctl FS_IOC32_SETFLAGS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIoc32SetFlags}}},
+			{"ioctl FS_IOC_FSSETXATTR", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIocFsSetXattr}}},
+			{"ioctl FS_IOC_SETVERSION", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIocSetVersion}}},
+			{"ioctl FS_IOC32_SETVERSION with high bits", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, 1<<40 | fsIoc32SetVersion}}},
+			{"denied first syscall", seccompData{nr: arch.deniedSyscalls[0], arch: arch.auditArch}},
+			{"denied last syscall", seccompData{nr: arch.deniedSyscalls[len(arch.deniedSyscalls)-1], arch: arch.auditArch}},
+		}
+		for _, tc := range denied {
+			if got := evalSeccompFilter(t, filter, tc.data); got != deny {
+				t.Errorf("%s %s = %#x, want deny %#x", archName, tc.name, got, deny)
+			}
+		}
+		// fd-based mutators must be denied too: an fd to an outside file is
+		// obtainable via open(O_ACCMODE).
+		for _, nr := range metadataSyscalls[archName] {
+			found := false
+			for _, d := range arch.deniedSyscalls {
+				found = found || d == nr
+			}
+			if !found {
+				t.Errorf("%s: metadata syscall %d is not denied", archName, nr)
+			}
+		}
+		for _, nr := range arch.deniedSyscalls {
+			if got := evalSeccompFilter(t, filter, seccompData{nr: nr, arch: arch.auditArch}); got != deny {
+				t.Errorf("%s denied syscall %d = %#x, want deny", archName, nr, got)
+			}
+		}
+	}
+}
+
+func TestLinuxArchRejectsUnsupportedArchitecture(t *testing.T) {
+	if _, err := linuxArchFor("mips"); err == nil {
+		t.Fatal("unsupported Linux architecture must be rejected")
+	}
+}

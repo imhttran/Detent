@@ -36,7 +36,7 @@ Classified provider failures into quota (429/rate-limit/usage-limit), availabili
 
 ## 1f. Pre-dispatch infrastructure preflight (issue #5)
 
-Added a deterministic infrastructure preflight that runs in `run` and `resume` before warm-up, baseline, or provider dispatch against the actual workflow workspace and verification configuration. It validates the verification configuration, workspace/cache/temp paths and host writability, every configured command executable using the workflow's workspace-relative and cache-isolated PATH rules, fixed sandbox probes for profile validity, writable workspace/cache/temp/tool-cache directories and denied outside writes, and sandboxed executable visibility in the actual profile. Failures emit an `infrastructure_failure` verification event with stage `infrastructure-preflight` and fail the workflow as an infrastructure failure before provider dispatch; warm-up failures are classified the same way. Deterministic regression tests cover missing tooling, invalid configuration, workspace paths, and sandbox failures, with the real macOS sandbox exercised by the opt-in integration and standalone CLI tests.
+Added a deterministic infrastructure preflight that runs in `run` and `resume` before warm-up, baseline, or provider dispatch against the actual workflow workspace and verification configuration. It validates the verification configuration, workspace/cache/temp paths and host writability, every configured command executable using the workflow's workspace-relative and cache-isolated PATH rules, fixed sandbox probes for profile validity, writable workspace/cache/temp/tool-cache directories and denied outside writes, and sandboxed executable visibility in the actual profile. Failures emit an `infrastructure_failure` verification event with stage `infrastructure-preflight` and fail the workflow as an infrastructure failure before provider dispatch; warm-up failures are classified the same way. Deterministic regression tests cover missing tooling, invalid configuration, workspace paths, and sandbox failures, with the real platform sandbox exercised by the opt-in integration tests and the standalone CLI tests.
 
 ## 1g. Configurable approval policies (issue #3)
 
@@ -70,6 +70,10 @@ Strengthened canonical skill validation in Go and `scripts/install-skills.sh`. V
 
 Added read-only `detent graph <workflow-id|name> [--format mermaid|json]`, built from persisted validated state. It renders seed tasks and current plan-revision tasks (or validated candidate tasks while a plan approval checkpoint is pending) with skill, status, revision, attempts, mutating/high-impact flags, dependency edges, and joins; pending approval/clarification checkpoint markers; computed `ready_now` and `parallel_ready` eligibility from persisted statuses, completed dependencies, seed completion, pending checkpoints, and the persisted approval policy; and limitations stating that readiness is computed eligibility rather than observed execution. Mermaid output is portable and escapes untrusted labels, JSON exposes the same safe structure, and titles, names, errors, and checkpoint summaries are redacted/truncated while tokens, subject hashes, clarification questions, provider output, and artifacts are omitted. Deterministic tests cover branching graphs, joins, parallel-ready policy/high-impact rules, replan revision filtering, failed tasks, pending plan-candidate and clarification checkpoints, stopping/blocked dispatch state, Mermaid escaping, and the CLI read-only JSON/Mermaid paths. See D29.
 
+## 1o. Cross-platform verification sandboxing (issue #30)
+
+Replaced the macOS-only sandbox with explicit platform backends and fail-closed capability checks (D30). macOS keeps the Seatbelt profile with targeted denials and runtime probes. Linux uses an unprivileged re-exec helper that applies `PR_SET_NO_NEW_PRIVS`, a Landlock ABI >= 4 allowlist (system roots read/execute, workspace/cache/temp read/write, selected devices, TCP bind/connect denied on all addresses) and a seccomp filter (denies non-native compat/x32 syscall tables, UDP/raw/non-TCP socket protocols, ptrace/process_vm, mount API/namespace entry, bpf, io_uring, and path-based chmod/chown/utime) before replacing itself with the configured command; no writable profile file is used. Unsupported operating systems, kernels, and architectures fail closed; Linux requires amd64 or arm64 and Linux 6.7+ with Landlock enabled. Provider and workflow preflight now probe profile validity, workspace/cache writes, denied outside/shared-temp writes, denied external and Ollama TCP connections (with permission-denial evidence and zero accepted connections), and sandboxed executable visibility, with Linux path-membership checks; provider preflight additionally probes read denial with a canary. Deterministic tests cover profile/spec validation, seccomp filter policy evaluation, probe failures, and preflight behavior; opt-in integration tests cover baseline verification, confinement, process cleanup, real toolchain execution (Python), Linux `/proc` secret isolation and UDP denial, and standalone CLI workflows on both platforms. Preflight digests include platform backend identity (Linux includes architecture), so existing `detent preflight` records must be refreshed after upgrading.
+
 ## 2. Current verification gates
 
 - `make verify`: skill/symlink validation, setup-script tests, gofmt check, `go vet`, one combined `go test -race -coverprofile=build/coverage.out ./...` pass for tests, race detection, and coverage, and build verification.
@@ -77,7 +81,7 @@ Added read-only `detent graph <workflow-id|name> [--format mermaid|json]`, built
 - `make install-skills`: idempotent relative skill symlink installation.
 - `make smoke`: opt-in read-only real-provider smoke test; consumes provider quota and is never run automatically.
 - `make preflight`: fail-closed real-provider and sandbox preflight before real-provider workflow execution.
-- Deterministic tests must not require network, credentials, or local machine state; the macOS-only end-to-end sandbox test skips elsewhere.
+- Deterministic tests must not require network, credentials, or local machine state; real-sandbox integration tests are opt-in (`RUN_SANDBOX_VERIFY=1`) on macOS and run in `make verify-linux` on Linux, while the standalone CLI test skips only when the host platform sandbox is unsupported.
 
 ## 3. Deferred roadmap
 
@@ -90,14 +94,14 @@ The following enhancements are explicitly deferred and are **not implemented** i
 | Noninteractive clarification                         | Implemented | Operator-side answer submission with a per-checkpoint token bound to workflow, revision, task, round, and question identity (issue #12, D4). |
 | Workflow visualization                               | Implemented | Read-only local `detent graph <workflow-id|name> [--format mermaid|json]` from the persisted validated plan and state (issue #13, D29). |
 | Advanced metrics and provider performance comparison | Partial  | Attempt outcome, latency, recovery, observed concurrency, and labeled critical-path/potential-parallelism estimates are implemented; per-workflow Markdown/JSON export (`detent report`) is implemented; filters and comparison reporting remain. |
-| Cross-platform sandboxing                            | Deferred | Non-macOS verification isolation to replace the deprecated macOS-only `sandbox-exec` profile.                                      |
+| Cross-platform sandboxing                            | Implemented | macOS Seatbelt and Linux Landlock ABI >= 4 + seccomp verification sandboxes with fail-closed capability probes and documented limits (issue #30, D30). |
 | HTTP API and dashboard                               | Deferred | Optional operator API/UI outside the current CLI-only design.                                                                      |
 | Distributed execution                                | Deferred | Multi-host scheduling or shared state beyond the single-writer local store.                                                        |
 | Adaptive model routing                               | Deferred | Dynamic model selection based on measured performance, availability, or cost; explicit operator-configured profiles and task/skill routing overrides are implemented (issue #21, D28). |
 
 ## 4. Near-term follow-ups (not scheduled)
 
-- Evaluate replacing the deprecated macOS sandbox profile with a supported isolation mechanism across platforms.
+- Track Apple's deprecation of `sandbox-exec` and evaluate a supported macOS replacement if one becomes available without containers or signing requirements.
 - Expand metrics reporting while keeping event-derived calculation and local state semantics.
 
 Post-migration review backlog:

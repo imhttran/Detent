@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +12,16 @@ import (
 	"github.com/imhttran/Detent/internal/workspace"
 )
 
-// TestStackExamplesInSandbox is opt-in (RUN_STACK_VERIFY=1, macOS) because it
+// TestStackExamplesInSandbox is opt-in (RUN_STACK_VERIFY=1) because it
 // needs the real toolchains: each example's configured argv must resolve, pass,
 // fail on a deliberate defect, and time out inside the real verification
 // sandbox. A stack whose toolchain is not installed is skipped, not passed.
 func TestStackExamplesInSandbox(t *testing.T) {
-	if os.Getenv("RUN_STACK_VERIFY") != "1" || runtime.GOOS != "darwin" {
-		t.Skip("set RUN_STACK_VERIFY=1 on macOS to run target-stack verification in the sandbox")
+	if os.Getenv("RUN_STACK_VERIFY") != "1" {
+		t.Skip("set RUN_STACK_VERIFY=1 to run target-stack verification in the sandbox")
+	}
+	if err := workspace.SandboxSupported(); err != nil {
+		t.Fatalf("verification sandbox unavailable: %v", err)
 	}
 	// The defect turns the example's a + b into a - b so its own test fails.
 	defect := map[string]string{"go": "calc.go", "java": "Calc.java", "rust": "src/lib.rs", "python": "calc.py"}

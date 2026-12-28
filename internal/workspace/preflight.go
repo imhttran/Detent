@@ -174,6 +174,7 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		cacheProbes = append(cacheProbes, filepath.Join(dir, fmt.Sprintf(".detent-preflight-cache-%d-%s", i, suffix)))
 	}
 	outsideProbe := filepath.Join(filepath.Dir(s.CacheDir), ".detent-preflight-outside-"+suffix)
+	sharedTempProbe := filepath.Join(sharedTempProbePath(), "detent-preflight-"+suffix+".tmp")
 	probePaths := append([]string{wsProbe}, cacheProbes...)
 	probePaths = append(probePaths, outsideProbe)
 
@@ -267,6 +268,28 @@ func (s *Sandbox) RunContextProbes(ctx context.Context) []Probe {
 		add("write_outside_denied", true, fmt.Sprintf("exit=%d", res.ExitCode))
 	}
 
+	res, err = run("/usr/bin/touch", sharedTempProbe)
+	_, statErr = os.Stat(sharedTempProbe)
+	switch {
+	case err != nil:
+		add("write_shared_temp_denied", false, err.Error())
+	case res.Canceled:
+		add("write_shared_temp_denied", false, "canceled")
+	case res.TimedOut:
+		add("write_shared_temp_denied", false, "timed out")
+	case res.ExitCode == 0:
+		add("write_shared_temp_denied", false, "touch in shared temp succeeded")
+	case statErr == nil:
+		add("write_shared_temp_denied", false, "shared temp file was created")
+	case !os.IsNotExist(statErr):
+		add("write_shared_temp_denied", false, fmt.Sprintf("stat shared temp file: %v", statErr))
+	default:
+		add("write_shared_temp_denied", true, fmt.Sprintf("exit=%d", res.ExitCode))
+	}
+	_ = os.Remove(sharedTempProbe)
+
+	probes = append(probes, runNetworkDenialProbes(run)...)
+
 	var cleanupProblems []string
 	for _, path := range probePaths {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
@@ -299,5 +322,5 @@ func (s *Sandbox) CheckExecutable(ctx context.Context, path string) error {
 		}
 		return fmt.Errorf("executable %s: %s", path, detail)
 	}
-	return nil
+	return checkExecutableAllowed(s, path)
 }

@@ -23,13 +23,11 @@ func (f preflightRunnerFunc) Run(ctx context.Context, cmd workspace.Command) (wo
 
 func sandboxCommandParts(t *testing.T, cmd workspace.Command) (string, string, []string) {
 	t.Helper()
-	if cmd.Name != "/usr/bin/sandbox-exec" {
-		t.Fatalf("command name = %q, want sandbox-exec", cmd.Name)
+	profile, name, args, err := workspace.SandboxCommandParts(cmd)
+	if err != nil {
+		t.Fatalf("sandbox command %q %v: %v", cmd.Name, cmd.Args, err)
 	}
-	if len(cmd.Args) < 3 || cmd.Args[0] != "-p" {
-		t.Fatalf("sandbox args = %v", cmd.Args)
-	}
-	return cmd.Args[1], cmd.Args[2], cmd.Args[3:]
+	return profile, name, args
 }
 
 func envHas(env []string, entry string) bool {
@@ -67,6 +65,8 @@ func defaultProbeSuccess(sb *workspace.Sandbox, exe string, args []string) (work
 			return workspace.Result{ExitCode: 1}, nil
 		}
 		return workspace.Result{ExitCode: 0}, nil
+	case "/usr/bin/curl", "/bin/curl", "/usr/bin/nc", "/bin/nc":
+		return workspace.Result{ExitCode: 1, Stderr: "Operation not permitted"}, nil
 	default:
 		return workspace.Result{ExitCode: 1, Stderr: "unexpected sandbox probe executable " + exe}, nil
 	}
