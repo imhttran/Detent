@@ -63,7 +63,7 @@ type linuxSandboxSpec struct {
 	Devices   []string `json:"devices"`
 }
 
-func sandboxBackendID() string { return "linux-landlock-v2-" + runtime.GOARCH }
+func sandboxBackendID() string { return linuxBackendID(runtime.GOARCH) }
 
 func linuxReadOnlyPaths() []string {
 	return []string{
