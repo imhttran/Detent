@@ -43,12 +43,25 @@ func probePathAllowed(sb *workspace.Sandbox, path string) bool {
 	return workspace.EnsureWithin(sb.WorkspaceDir, path) == nil || workspace.EnsureWithin(sb.CacheDir, path) == nil
 }
 
+// createProbePaths returns the paths a file-creation probe writes, or nil for
+// any other command.
+func createProbePaths(exe string, args []string) []string {
+	if exe == "/bin/sh" && len(args) > 3 && args[0] == "-c" && args[2] == "detent-create" {
+		return args[3:]
+	}
+	return nil
+}
+
 func defaultProbeSuccess(sb *workspace.Sandbox, exe string, args []string) (workspace.Result, error) {
 	switch exe {
 	case "/usr/bin/true":
 		return workspace.Result{ExitCode: 0}, nil
-	case "/usr/bin/touch":
-		for _, path := range args {
+	case "/bin/sh":
+		paths := createProbePaths(exe, args)
+		if paths == nil {
+			return workspace.Result{ExitCode: 1, Stderr: "unexpected shell probe"}, nil
+		}
+		for _, path := range paths {
 			if !probePathAllowed(sb, path) {
 				return workspace.Result{ExitCode: 1, Stderr: "operation not permitted"}, nil
 			}
@@ -146,15 +159,13 @@ func TestSandboxVerifierPreflightUsesWorkflowContextAndCleansProbes(t *testing.T
 	t.Parallel()
 	sv, ws := newPreflightTestVerifier(t, validPreflightConfig())
 	sb := sv.sb
-	var touched []string
+	var created []string
 	var sandboxCalls int
 	base := preflightRunner(t, sb, nil)
 	sb.Runner = preflightRunnerFunc(func(ctx context.Context, cmd workspace.Command) (workspace.Result, error) {
 		sandboxCalls++
 		_, exe, args := sandboxCommandParts(t, cmd)
-		if exe == "/usr/bin/touch" {
-			touched = append(touched, args...)
-		}
+		created = append(created, createProbePaths(exe, args)...)
 		return base.Run(ctx, cmd)
 	})
 	if err := sv.Preflight(context.Background()); err != nil {
@@ -164,7 +175,7 @@ func TestSandboxVerifierPreflightUsesWorkflowContextAndCleansProbes(t *testing.T
 		t.Fatalf("sandbox calls = %d, want profile, write, and executable probes", sandboxCalls)
 	}
 	var sawWorkspace, sawCache, sawOutside bool
-	for _, path := range touched {
+	for _, path := range created {
 		switch {
 		case workspace.EnsureWithin(sb.WorkspaceDir, path) == nil:
 			sawWorkspace = true
@@ -175,7 +186,7 @@ func TestSandboxVerifierPreflightUsesWorkflowContextAndCleansProbes(t *testing.T
 		}
 	}
 	if !sawWorkspace || !sawCache || !sawOutside {
-		t.Fatalf("probe paths = %v, want workspace, cache, and outside paths", touched)
+		t.Fatalf("probe paths = %v, want workspace, cache, and outside paths", created)
 	}
 	assertNoPreflightProbes(t, ws.Dir, sb.CacheDir, filepath.Dir(sb.CacheDir))
 }
@@ -207,10 +218,7 @@ func TestSandboxVerifierPreflightFailures(t *testing.T) {
 		{
 			name: "workspace write denied",
 			override: func(sb *workspace.Sandbox, exe string, args []string) (workspace.Result, error, bool) {
-				if exe != "/usr/bin/touch" {
-					return workspace.Result{}, nil, false
-				}
-				for _, path := range args {
+				for _, path := range createProbePaths(exe, args) {
 					if workspace.EnsureWithin(sb.WorkspaceDir, path) == nil {
 						return workspace.Result{ExitCode: 1, Stderr: "workspace write denied"}, nil, true
 					}
@@ -222,10 +230,7 @@ func TestSandboxVerifierPreflightFailures(t *testing.T) {
 		{
 			name: "cache write denied",
 			override: func(sb *workspace.Sandbox, exe string, args []string) (workspace.Result, error, bool) {
-				if exe != "/usr/bin/touch" {
-					return workspace.Result{}, nil, false
-				}
-				for _, path := range args {
+				for _, path := range createProbePaths(exe, args) {
 					if workspace.EnsureWithin(sb.CacheDir, path) == nil {
 						return workspace.Result{ExitCode: 1, Stderr: "cache write denied"}, nil, true
 					}
@@ -237,10 +242,7 @@ func TestSandboxVerifierPreflightFailures(t *testing.T) {
 		{
 			name: "outside write not denied",
 			override: func(sb *workspace.Sandbox, exe string, args []string) (workspace.Result, error, bool) {
-				if exe != "/usr/bin/touch" {
-					return workspace.Result{}, nil, false
-				}
-				for _, path := range args {
+				for _, path := range createProbePaths(exe, args) {
 					if !probePathAllowed(sb, path) {
 						if err := os.WriteFile(path, nil, 0o644); err != nil {
 							return workspace.Result{}, err, true
