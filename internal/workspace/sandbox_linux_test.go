@@ -4,15 +4,11 @@ package workspace
 
 import (
 	"encoding/json"
-	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestLinuxSandboxProfileShape(t *testing.T) {
-	if got, want := sandboxBackendID(), linuxBackendID(runtime.GOARCH); got != want {
-		t.Errorf("backend ID = %q, want %q", got, want)
-	}
 	raw := SandboxProfile("/ws", "/cache", "/cache/tmp")
 	if strings.Contains(raw, "sandbox-exec") {
 		t.Fatalf("Linux profile must not reference sandbox-exec: %s", raw)

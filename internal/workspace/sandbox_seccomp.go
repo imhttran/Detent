@@ -278,28 +278,24 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	// sendto/sendmsg/sendmmsg with MSG_FASTOPEN can open a TCP connection
 	// without connect(). Landlock only added a socket_sendmsg check in
 	// 33cb713db016 (upstream v7.2), so kernels before the fix or backport let
-	// it bypass the connect restriction. seccomp cannot inspect socket types,
-	// so deny the flag on every socket type.
-	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendtoNR, "sendtoflags", "")
-	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendmsgNR, "sendmsgflags", "")
-	a.jump(bpfJMP|bpfJEQ|bpfK, arch.sendmmsgNR, "sendmmsgflags", "")
+	// it bypass the connect restriction; seccomp cannot inspect socket types.
+	// Deny the flag everywhere: flagsOff is args[3] for sendto/sendmmsg and
+	// args[2] for sendmsg (the kernel uses the low 32 bits).
+	fastOpen := []struct{ nr, flagsOff uint32 }{{arch.sendtoNR, 40}, {arch.sendmsgNR, 32}, {arch.sendmmsgNR, 40}}
+	for _, check := range fastOpen {
+		a.jump(bpfJMP|bpfJEQ|bpfK, check.nr, fmt.Sprintf("sendflags%d", check.nr), "")
+	}
 	// TCP_ULP "smc" replaces a TCP socket with an SMC socket whose connect()
 	// opens TCP internally. Kernels where Landlock checks sk_is_tcp() skip that
 	// socket. No ULP is useful without TCP connections, so deny them all.
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.setsockoptNR, "sockopt", "")
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.socketNR, "socket", "allow")
-	a.label("sendtoflags")
-	a.emit(bpfLD|bpfW|bpfABS, 40) // args[3]: flags (the kernel uses the low 32 bits)
-	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
-	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
-	a.label("sendmsgflags")
-	a.emit(bpfLD|bpfW|bpfABS, 32) // args[2]: flags (the kernel uses the low 32 bits)
-	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
-	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
-	a.label("sendmmsgflags")
-	a.emit(bpfLD|bpfW|bpfABS, 40) // args[3]: flags (the kernel uses the low 32 bits)
-	a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
-	a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	for _, check := range fastOpen {
+		a.label(fmt.Sprintf("sendflags%d", check.nr))
+		a.emit(bpfLD|bpfW|bpfABS, check.flagsOff)
+		a.emit(bpfALU|bpfAND|bpfK, msgFastOpen)
+		a.jump(bpfJMP|bpfJEQ|bpfK, 0, "allow", "deny")
+	}
 	a.label("sockopt")
 	a.emit(bpfLD|bpfW|bpfABS, 24) // args[1]: level
 	a.jump(bpfJMP|bpfJEQ|bpfK, ipprotoTCP, "", "allow")
