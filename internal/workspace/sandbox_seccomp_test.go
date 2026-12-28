@@ -93,6 +93,8 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"netlink socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afNetlink, 3}}},
 			{"inet tcp socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, ipprotoTCP}}},
 			{"inet default protocol", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 0}}},
+			{"ioctl TCGETS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, 0x5401}}},
+			{"ioctl whose command equals the socket nr", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, uint64(arch.socketNR)}}},
 			{"inet6 tcp with flags", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, sockStream | 0x80000 | 0x800, ipprotoTCP}}},
 		}
 		for _, tc := range allowed {
@@ -110,6 +112,11 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"raw socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, 3, 17}}},
 			{"sctp stream socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 132}}},
 			{"packet socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{17, 3, 0}}},
+			{"ioctl FS_IOC_SETFLAGS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIocSetFlags}}},
+			{"ioctl FS_IOC32_SETFLAGS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIoc32SetFlags}}},
+			{"ioctl FS_IOC_FSSETXATTR", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIocFsSetXattr}}},
+			{"ioctl FS_IOC_SETVERSION", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, fsIocSetVersion}}},
+			{"ioctl FS_IOC32_SETVERSION with high bits", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, 1<<40 | fsIoc32SetVersion}}},
 			{"denied first syscall", seccompData{nr: arch.deniedSyscalls[0], arch: arch.auditArch}},
 			{"denied last syscall", seccompData{nr: arch.deniedSyscalls[len(arch.deniedSyscalls)-1], arch: arch.auditArch}},
 		}

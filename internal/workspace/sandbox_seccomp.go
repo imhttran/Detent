@@ -14,6 +14,13 @@ const (
 	seccompRetAllow = 0x7fff0000
 	seccompRetErrno = 0x00050000
 
+	// ioctl commands that set inode flags or attributes (chattr family).
+	fsIocSetFlags     = 0x40086602
+	fsIoc32SetFlags   = 0x40046602
+	fsIocFsSetXattr   = 0x401c5820
+	fsIocSetVersion   = 0x40087602
+	fsIoc32SetVersion = 0x40047602
+
 	afUnix         = 1
 	afInet         = 2
 	afInet6        = 10
@@ -45,6 +52,7 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 	case "amd64":
 		return seccompArch{
 			socketNR:  41,
+			ioctlNR:   16,
 			auditArch: auditArchX86_64,
 			deniedSyscalls: []uint32{
 				90,  // chmod
@@ -91,6 +99,7 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 	case "arm64":
 		return seccompArch{
 			socketNR:  198,
+			ioctlNR:   29,
 			auditArch: auditArchAArch64,
 			deniedSyscalls: []uint32{
 				5,   // setxattr
@@ -135,6 +144,7 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 
 type seccompArch struct {
 	socketNR       uint32
+	ioctlNR        uint32
 	auditArch      uint32
 	deniedSyscalls []uint32
 }
@@ -237,6 +247,14 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	for _, nr := range arch.deniedSyscalls {
 		a.jump(bpfJMP|bpfJEQ|bpfK, nr, "deny", "")
 	}
+	// ioctl may mutate inode flags on an fd obtained without a Landlock right.
+	a.jump(bpfJMP|bpfJEQ|bpfK, arch.ioctlNR, "", "notioctl")
+	a.emit(bpfLD|bpfW|bpfABS, 24) // args[1]: command (the kernel uses the low 32 bits)
+	for _, cmd := range []uint32{fsIocSetFlags, fsIoc32SetFlags, fsIocFsSetXattr, fsIocSetVersion, fsIoc32SetVersion} {
+		a.jump(bpfJMP|bpfJEQ|bpfK, cmd, "deny", "")
+	}
+	a.emit(bpfLD|bpfW|bpfABS, 0) // restore nr for the checks below
+	a.label("notioctl")
 	a.jump(bpfJMP|bpfJEQ|bpfK, arch.socketNR, "", "allow")
 	a.emit(bpfLD|bpfW|bpfABS, 16) // args[0]: domain
 	a.jump(bpfJMP|bpfJEQ|bpfK, afUnix, "allow", "")

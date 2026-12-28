@@ -140,6 +140,13 @@ func TestLinuxSandboxDeniesMetadataMutationOutsideRoots(t *testing.T) {
 			t.Fatalf("fchmod on an access-mode-3 fd: res=%+v err=%v", res, err)
 		}
 	}
+	if python, err := sb.ResolveExecutable("python3"); err == nil {
+		script := "import os,sys,fcntl,struct; fd=os.open(sys.argv[1],3); fcntl.ioctl(fd,0x40086602,struct.pack('l',0x80))"
+		res, err := sb.RunVerify(ctx, 30*time.Second, python, "-c", script, outside)
+		if err != nil || res.ExitCode == 0 || !strings.Contains(res.Stderr, "Operation not permitted") {
+			t.Fatalf("FS_IOC_SETFLAGS on an access-mode-3 fd: res=%+v err=%v", res, err)
+		}
+	}
 	info, err := os.Stat(outside)
 	if err != nil || info.Mode().Perm() != 0o644 || !info.ModTime().Equal(past) {
 		t.Fatalf("outside file metadata changed: %v %v", info, err)
