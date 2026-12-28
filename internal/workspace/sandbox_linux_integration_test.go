@@ -220,37 +220,46 @@ sys.exit(0 if data else 9)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sandboxed python: %v", err)
 	}
-	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
-	var waitErr error
-	waited := false
-	wait := func() error {
-		if !waited {
-			waited = true
-			waitErr = <-waitCh
+	lineCh := make(chan string, 1)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		scanner := bufio.NewScanner(stdout)
+		if scanner.Scan() {
+			lineCh <- scanner.Text()
 		}
+		close(lineCh)
+		for scanner.Scan() {
+		}
+	}()
+	waited := false
+	var waitErr error
+	wait := func() error {
+		if waited {
+			return waitErr
+		}
+		// Wait closes the StdoutPipe; let the reader finish first so output
+		// written just before exit is not discarded.
+		<-readerDone
+		waited = true
+		waitErr = cmd.Wait()
 		return waitErr
 	}
 	defer func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		wait()
 	}()
-	lineCh := make(chan string, 1)
-	go func() {
-		scanner := bufio.NewScanner(stdout)
-		if scanner.Scan() {
-			lineCh <- scanner.Text()
-		}
-		close(lineCh)
-	}()
 	var line string
 	select {
 	case l, ok := <-lineCh:
 		if !ok {
-			t.Fatalf("sandboxed listen produced no output: err=%v stderr=%q", wait(), stderr.String())
+			err := wait()
+			t.Fatalf("sandboxed listen produced no output: err=%v stderr=%q", err, stderr.String())
 		}
 		line = l
 	case <-time.After(10 * time.Second):
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = wait()
 		t.Fatalf("sandboxed listen did not report a result; stderr=%q", stderr.String())
 	}
 	if strings.HasPrefix(line, "listening ") {
@@ -269,12 +278,13 @@ sys.exit(0 if data else 9)
 		}
 		t.Fatalf("sandboxed listen was allowed on port %d (outside dial: %v)", port, dialErr)
 	}
+	waitErr = wait()
 	if !strings.HasPrefix(line, "listen-denied ") || !strings.Contains(line, "Operation not permitted") {
 		t.Fatalf("sandboxed listen = %q, want permission denial; stderr=%q", line, stderr.String())
 	}
-	if err := wait(); err == nil {
+	if waitErr == nil {
 		t.Fatalf("sandboxed listen exited 0; output=%q", line)
-	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 7 {
-		t.Fatalf("sandboxed listen exit = %v, want 7; output=%q stderr=%q", err, line, stderr.String())
+	} else if exitErr, ok := waitErr.(*exec.ExitError); !ok || exitErr.ExitCode() != 7 {
+		t.Fatalf("sandboxed listen exit = %v, want 7; output=%q stderr=%q", waitErr, line, stderr.String())
 	}
 }
