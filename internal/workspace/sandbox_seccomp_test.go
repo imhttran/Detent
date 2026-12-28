@@ -63,6 +63,12 @@ func evalSeccompFilter(t *testing.T, filter []sockFilter, data seccompData) uint
 	return 0
 }
 
+// metadataSyscalls lists mode/owner/time/xattr mutators that must stay denied.
+var metadataSyscalls = map[string][]uint32{
+	"amd64": {90, 91, 92, 93, 94, 132, 235, 260, 261, 268, 280, 188, 189, 190, 197, 198, 199, 452},
+	"arm64": {52, 53, 54, 55, 88, 5, 6, 7, 14, 15, 16, 452},
+}
+
 func TestSeccompFilterPolicy(t *testing.T) {
 	allow := uint32(seccompRetAllow)
 	deny := seccompRetErrno | uint32(errnoPermission)
@@ -87,7 +93,6 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"netlink socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afNetlink, 3}}},
 			{"inet tcp socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, ipprotoTCP}}},
 			{"inet default protocol", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 0}}},
-			{"utimensat with NULL path (futimens)", seccompData{nr: arch.utimensatNR, arch: arch.auditArch}},
 			{"inet6 tcp with flags", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, sockStream | 0x80000 | 0x800, ipprotoTCP}}},
 		}
 		for _, tc := range allowed {
@@ -105,14 +110,23 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"raw socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, 3, 17}}},
 			{"sctp stream socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet, sockStream, 132}}},
 			{"packet socket", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{17, 3, 0}}},
-			{"utimensat with path", seccompData{nr: arch.utimensatNR, arch: arch.auditArch, args: [6]uint64{0, 0x7f0000001000}}},
-			{"utimensat with path in high word only", seccompData{nr: arch.utimensatNR, arch: arch.auditArch, args: [6]uint64{0, 1 << 32}}},
 			{"denied first syscall", seccompData{nr: arch.deniedSyscalls[0], arch: arch.auditArch}},
 			{"denied last syscall", seccompData{nr: arch.deniedSyscalls[len(arch.deniedSyscalls)-1], arch: arch.auditArch}},
 		}
 		for _, tc := range denied {
 			if got := evalSeccompFilter(t, filter, tc.data); got != deny {
 				t.Errorf("%s %s = %#x, want deny %#x", archName, tc.name, got, deny)
+			}
+		}
+		// fd-based mutators must be denied too: an fd to an outside file is
+		// obtainable via open(O_ACCMODE).
+		for _, nr := range metadataSyscalls[archName] {
+			found := false
+			for _, d := range arch.deniedSyscalls {
+				found = found || d == nr
+			}
+			if !found {
+				t.Errorf("%s: metadata syscall %d is not denied", archName, nr)
 			}
 		}
 		for _, nr := range arch.deniedSyscalls {

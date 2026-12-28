@@ -131,6 +131,15 @@ func TestLinuxSandboxDeniesMetadataMutationOutsideRoots(t *testing.T) {
 			t.Fatalf("%v inside the sandbox: res=%+v err=%v", argv, res, err)
 		}
 	}
+	// An fd opened with access mode 3 asks Landlock for no right; fchmod on it
+	// must still fail.
+	if python, err := sb.ResolveExecutable("python3"); err == nil {
+		script := "import os,sys; fd=os.open(sys.argv[1],3); os.fchmod(fd,0)"
+		res, err := sb.RunVerify(ctx, 30*time.Second, python, "-c", script, outside)
+		if err != nil || res.ExitCode == 0 {
+			t.Fatalf("fchmod on an access-mode-3 fd: res=%+v err=%v", res, err)
+		}
+	}
 	info, err := os.Stat(outside)
 	if err != nil || info.Mode().Perm() != 0o644 || !info.ModTime().Equal(past) {
 		t.Fatalf("outside file metadata changed: %v %v", info, err)
