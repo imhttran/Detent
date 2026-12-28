@@ -84,6 +84,13 @@ var fastOpenSyscalls = map[string]map[string]uint32{
 	"arm64": {"sendto": 206, "sendmsg": 211, "sendmmsg": 269},
 }
 
+// setsockoptSyscalls are allowed except for TCP_ULP, which can turn a TCP
+// socket into an SMC socket that some kernels' Landlock checks skip.
+var setsockoptSyscalls = map[string]uint32{
+	"amd64": 54,
+	"arm64": 208,
+}
+
 func TestSeccompFilterPolicy(t *testing.T) {
 	allow := uint32(seccompRetAllow)
 	deny := seccompRetErrno | uint32(errnoPermission)
@@ -105,6 +112,7 @@ func TestSeccompFilterPolicy(t *testing.T) {
 		if arch.sendtoNR != sendtoNR || arch.sendmsgNR != sendmsgNR || arch.sendmmsgNR != sendmmsgNR {
 			t.Fatalf("%s send syscall numbers = %d/%d/%d, want %d/%d/%d", archName, arch.sendtoNR, arch.sendmsgNR, arch.sendmmsgNR, sendtoNR, sendmsgNR, sendmmsgNR)
 		}
+		setsockoptNR := setsockoptSyscalls[archName]
 		allowed := []struct {
 			name string
 			data seccompData
@@ -117,6 +125,8 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"ioctl TCGETS", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, 0x5401}}},
 			{"ioctl whose command equals the socket nr", seccompData{nr: arch.ioctlNR, arch: arch.auditArch, args: [6]uint64{0, uint64(arch.socketNR)}}},
 			{"inet6 tcp with flags", seccompData{nr: arch.socketNR, arch: arch.auditArch, args: [6]uint64{afInet6, sockStream | 0x80000 | 0x800, ipprotoTCP}}},
+			{"setsockopt TCP_NODELAY", seccompData{nr: setsockoptNR, arch: arch.auditArch, args: [6]uint64{0, ipprotoTCP, 1}}},
+			{"setsockopt option 31 at another level", seccompData{nr: setsockoptNR, arch: arch.auditArch, args: [6]uint64{0, 1, tcpULP}}},
 			{"sendto without MSG_FASTOPEN", seccompData{nr: sendtoNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, 0x40}}},
 			{"sendmsg without MSG_FASTOPEN", seccompData{nr: sendmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0x40}}},
 			{"sendmmsg without MSG_FASTOPEN", seccompData{nr: sendmmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, 0x40}}},
@@ -133,6 +143,8 @@ func TestSeccompFilterPolicy(t *testing.T) {
 			{"foreign arch", seccompData{nr: 1000, arch: arch.auditArch ^ 0x1000}},
 			{"x32 syscall", seccompData{nr: x32SyscallBit | arch.socketNR, arch: arch.auditArch}},
 			{"listen", seccompData{nr: listenSyscalls[archName], arch: arch.auditArch}},
+			{"setsockopt TCP_ULP", seccompData{nr: setsockoptNR, arch: arch.auditArch, args: [6]uint64{0, ipprotoTCP, tcpULP}}},
+			{"setsockopt TCP_ULP with high bits", seccompData{nr: setsockoptNR, arch: arch.auditArch, args: [6]uint64{0, 1<<40 | ipprotoTCP, 1<<40 | tcpULP}}},
 			{"sendto MSG_FASTOPEN", seccompData{nr: sendtoNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, msgFastOpen}}},
 			{"sendmsg MSG_FASTOPEN", seccompData{nr: sendmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, msgFastOpen}}},
 			{"sendmmsg MSG_FASTOPEN", seccompData{nr: sendmmsgNR, arch: arch.auditArch, args: [6]uint64{0, 0, 0, msgFastOpen}}},
