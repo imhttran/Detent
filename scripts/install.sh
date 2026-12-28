@@ -33,4 +33,4 @@ if [ ! -d "$prefix/releases/$name" ]; then
 fi
 ln -s "../releases/$name/bin/detent" "$prefix/bin/.detent.$$"
 mv -f "$prefix/bin/.detent.$$" "$prefix/bin/detent"
-echo "installed $name; add $prefix/bin to PATH"
+echo "installed $name; add $prefix/bin to PATH (operator .env: $prefix/.env)"

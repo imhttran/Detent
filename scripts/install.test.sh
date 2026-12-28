@@ -1,7 +1,8 @@
 #!/bin/sh
-# Builds two host-platform release archives and checks clean install, upgrade,
-# version output, skill discovery through the installed symlink, and checksum
-# tamper refusal.
+# Builds two host-platform release archives plus installer asset and checks
+# clean install from the release assets, upgrade, version output, skill
+# discovery through the installed symlink, stable prefix .env discovery across
+# upgrades, and checksum tamper refusal.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -20,9 +21,12 @@ fail() { echo "not ok - $1" >&2; exit 1; }
 for v in v0.0.1 v0.0.2; do
   go run ./scripts/release -version "$v" -out "$tmp/$v" -targets "$host" >/dev/null
 done
+[ -f "$tmp/v0.0.1/install.sh" ] || fail "release assets omit install.sh"
+[ -x "$tmp/v0.0.1/install.sh" ] || fail "release install.sh is not executable"
+ok "release emits install.sh installer asset"
 
 prefix="$tmp/prefix"
-sh scripts/install.sh "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$prefix" >/dev/null
+sh "$tmp/v0.0.1/install.sh" "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$prefix" >/dev/null
 "$prefix/bin/detent" version | grep -q '^detent v0.0.1 ' || fail "clean install version"
 ok "clean install reports v0.0.1"
 
@@ -40,15 +44,30 @@ case "$out" in
 esac
 ok "installed binary finds bundled skills through the PATH symlink"
 
-sh scripts/install.sh "$tmp/v0.0.2/detent-v0.0.2-$plat.tar.gz" "$prefix" >/dev/null
+(umask 077 && printf 'DETENT_PRIMARY_PROVIDER=bogus\n' > "$prefix/.env")
+out=$(cd "$tmp/target" && env -i HOME="$tmp" PATH=/usr/bin:/bin "$prefix/bin/detent" run --request x 2>&1 || true)
+case "$out" in
+  *'unsupported provider "bogus"'*) ;;
+  *) fail "installed prefix .env not loaded: $out" ;;
+esac
+ok "installed prefix .env is discovered"
+
+sh "$tmp/v0.0.2/install.sh" "$tmp/v0.0.2/detent-v0.0.2-$plat.tar.gz" "$prefix" >/dev/null
 "$prefix/bin/detent" version | grep -q '^detent v0.0.2 ' || fail "upgrade version"
 [ -d "$prefix/releases/detent-v0.0.1-$plat" ] || fail "previous release removed"
 ok "upgrade switches to v0.0.2 and keeps v0.0.1 for rollback"
 
-sh scripts/install.sh "$tmp/v0.0.2/detent-v0.0.2-$plat.tar.gz" "$prefix" >/dev/null
+out=$(cd "$tmp/target" && env -i HOME="$tmp" PATH=/usr/bin:/bin "$prefix/bin/detent" run --request x 2>&1 || true)
+case "$out" in
+  *'unsupported provider "bogus"'*) ;;
+  *) fail "installed prefix .env lost after upgrade: $out" ;;
+esac
+ok "operator .env survives release upgrade"
+
+sh "$tmp/v0.0.2/install.sh" "$tmp/v0.0.2/detent-v0.0.2-$plat.tar.gz" "$prefix" >/dev/null
 ok "reinstalling the same version is idempotent"
 
 printf x >> "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz"
-if sh scripts/install.sh "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$tmp/prefix2" >/dev/null 2>&1; then fail "tampered archive installed"; fi
+if sh "$tmp/v0.0.1/install.sh" "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$tmp/prefix2" >/dev/null 2>&1; then fail "tampered archive installed"; fi
 [ ! -e "$tmp/prefix2/bin/detent" ] || fail "tampered install left a binary"
 ok "tampered archive is refused"

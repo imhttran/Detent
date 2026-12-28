@@ -1,8 +1,8 @@
 name: Release
 
 # Runs only for release tags pushed by the operator (vMAJOR.MINOR.PATCH).
-# Builds reproducible archives for the supported targets and attaches them with
-# SHA256SUMS to a GitHub release. Run the macOS gate first (macos.yml also runs
+# Builds reproducible archives for the supported targets plus the installer and
+# attaches them with SHA256SUMS to a GitHub release. Run the macOS gate first (macos.yml also runs
 # on v* tags; `make verify-macos` is the routine local gate).
 on:
   push:

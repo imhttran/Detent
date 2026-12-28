@@ -4,9 +4,12 @@
 //
 // Archives contain the statically linked binary plus the tracked skill tree
 // (.agents, .claude, AGENTS.md, CLAUDE.md) the binary needs for skill discovery.
-// File order, ownership, modes, and timestamps are fixed (timestamp from
-// SOURCE_DATE_EPOCH, else the HEAD commit time) and the build uses -trimpath,
-// so the same source and Go toolchain produce byte-identical archives.
+// The checksum-verified installer (scripts/install.sh) is written beside the
+// archives so operators can install from downloaded release assets without a
+// source checkout. File order, ownership, modes, and timestamps are fixed
+// (timestamp from SOURCE_DATE_EPOCH, else the HEAD commit time) and the build
+// uses -trimpath, so the same source and Go toolchain produce byte-identical
+// archives.
 package main
 
 import (
@@ -86,6 +89,22 @@ func release(root, out, version string, targets []string) error {
 		}
 		sums = append(sums, fmt.Sprintf("%s  %s", sum, filepath.Base(archive)))
 	}
+	installer := filepath.Join(out, "install.sh")
+	installData, err := os.ReadFile(filepath.Join(root, "scripts", "install.sh"))
+	if err != nil {
+		return fmt.Errorf("read installer: %w", err)
+	}
+	if err := os.WriteFile(installer, installData, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(installer, 0o755); err != nil {
+		return err
+	}
+	installSum, err := fileSum(installer)
+	if err != nil {
+		return err
+	}
+	sums = append(sums, fmt.Sprintf("%s  install.sh", installSum))
 	sort.Strings(sums)
 	return os.WriteFile(filepath.Join(out, "SHA256SUMS"), []byte(strings.Join(sums, "\n")+"\n"), 0o644)
 }

@@ -18,6 +18,7 @@ func TestReleaseIsReproducibleAndComplete(t *testing.T) {
 	name := "detent-v9.8.7-" + strings.Replace(host, "/", "-", 1)
 	var archives [2][]byte
 	var sums [2][]byte
+	var installers [2][]byte
 	for i := range archives {
 		out := t.TempDir()
 		if err := release("../..", out, "v9.8.7", []string{host}); err != nil {
@@ -30,11 +31,28 @@ func TestReleaseIsReproducibleAndComplete(t *testing.T) {
 		if sums[i], err = os.ReadFile(filepath.Join(out, "SHA256SUMS")); err != nil {
 			t.Fatal(err)
 		}
+		if installers[i], err = os.ReadFile(filepath.Join(out, "install.sh")); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filepath.Join(out, "install.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o755 {
+			t.Fatalf("install.sh mode = %o, want 755", info.Mode().Perm())
+		}
 	}
-	if !bytes.Equal(archives[0], archives[1]) || !bytes.Equal(sums[0], sums[1]) {
+	if !bytes.Equal(archives[0], archives[1]) || !bytes.Equal(sums[0], sums[1]) || !bytes.Equal(installers[0], installers[1]) {
 		t.Fatal("two builds of the same source differ")
 	}
-	if !strings.HasSuffix(string(sums[0]), "  "+name+".tar.gz\n") {
+	sourceInstaller, err := os.ReadFile("../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(installers[0], sourceInstaller) {
+		t.Fatal("release install.sh differs from scripts/install.sh")
+	}
+	if !strings.Contains(string(sums[0]), "  "+name+".tar.gz\n") || !strings.Contains(string(sums[0]), "  install.sh\n") {
 		t.Fatalf("SHA256SUMS = %q", sums[0])
 	}
 
