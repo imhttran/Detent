@@ -42,6 +42,10 @@ func linuxSandboxArch() (seccompArch, error) {
 func linuxArchFor(goarch string) (seccompArch, error) {
 	// Denied syscalls close cross-process and mount-based escape routes:
 	// ptrace/process_vm, mount API and namespace entry, bpf, and io_uring.
+	// listen is denied for every socket type because seccomp cannot inspect a
+	// socket's type from its file descriptor: Landlock denies TCP bind, but
+	// listen() on an unbound TCP socket makes the kernel assign a port and
+	// accept peers, so Unix-domain socket listeners also fail on Linux.
 	// They also deny every chmod/chown/utime/xattr-set call, path- and fd-based:
 	// Landlock does not govern metadata changes, seccomp cannot inspect paths,
 	// and an fd to an outside file is obtainable (open with access mode 3 asks
@@ -55,6 +59,7 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 			ioctlNR:   16,
 			auditArch: auditArchX86_64,
 			deniedSyscalls: []uint32{
+				50,  // listen
 				90,  // chmod
 				91,  // fchmod
 				92,  // chown
@@ -102,6 +107,7 @@ func linuxArchFor(goarch string) (seccompArch, error) {
 			ioctlNR:   29,
 			auditArch: auditArchAArch64,
 			deniedSyscalls: []uint32{
+				201, // listen
 				5,   // setxattr
 				6,   // lsetxattr
 				7,   // fsetxattr
