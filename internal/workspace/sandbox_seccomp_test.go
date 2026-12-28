@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"encoding/binary"
+	"strings"
 	"testing"
 )
 
@@ -163,5 +164,23 @@ func TestSeccompFilterPolicy(t *testing.T) {
 func TestLinuxArchRejectsUnsupportedArchitecture(t *testing.T) {
 	if _, err := linuxArchFor("mips"); err == nil {
 		t.Fatal("unsupported Linux architecture must be rejected")
+	}
+}
+
+func TestLinuxBackendIDTracksSeccompFilter(t *testing.T) {
+	for _, archName := range []string{"amd64", "arm64"} {
+		arch, err := linuxArchFor(archName)
+		if err != nil {
+			t.Fatalf("linuxArchFor(%q): %v", archName, err)
+		}
+		digest := seccompFilterDigest(arch)
+		if id := linuxBackendID(archName); !strings.HasSuffix(id, "-"+digest) {
+			t.Errorf("%s backend ID %q does not include filter digest %q", archName, id, digest)
+		}
+		changed := arch
+		changed.deniedSyscalls = arch.deniedSyscalls[1:]
+		if seccompFilterDigest(changed) == digest {
+			t.Errorf("%s filter digest did not change when a denied syscall was removed", archName)
+		}
 	}
 }

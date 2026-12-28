@@ -280,3 +280,22 @@ func buildSeccompFilter(arch seccompArch) ([]sockFilter, error) {
 	a.emit(bpfRET|bpfK, seccompRetAllow)
 	return a.build()
 }
+
+// linuxBackendID names the Linux backend for preflight digests. It includes the
+// generated filter, so a filter change invalidates earlier preflight records.
+func linuxBackendID(goarch string) string {
+	id := "linux-landlock-v2-" + goarch
+	arch, err := linuxArchFor(goarch)
+	if err != nil {
+		return id // unsupported architectures are refused by SandboxSupported
+	}
+	return id + "-" + seccompFilterDigest(arch)
+}
+
+func seccompFilterDigest(arch seccompArch) string {
+	filter, err := buildSeccompFilter(arch)
+	if err != nil {
+		return "invalid" // installSeccompFilter refuses to run with this filter
+	}
+	return DiffHash([]byte(fmt.Sprint(filter)))
+}
