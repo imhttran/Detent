@@ -8,7 +8,10 @@ import (
 
 func TestResolveConfigDirForExecutableInstalledPrefix(t *testing.T) {
 	t.Parallel()
-	prefix := t.TempDir()
+	prefix, err := filepath.EvalSymlinks(t.TempDir()) // macOS temp dirs sit behind a /var symlink
+	if err != nil {
+		t.Fatal(err)
+	}
 	release := filepath.Join(prefix, "releases", "detent-v1.2.3")
 	releaseBin := filepath.Join(release, "bin")
 	if err := os.MkdirAll(filepath.Join(release, ".agents", "skills"), 0o755); err != nil {
@@ -55,7 +58,10 @@ func TestResolveConfigDirForExecutableInstalledPrefix(t *testing.T) {
 
 func TestResolveConfigDirForExecutableSourceCheckout(t *testing.T) {
 	t.Parallel()
-	checkout := t.TempDir()
+	checkout, err := filepath.EvalSymlinks(t.TempDir()) // macOS temp dirs sit behind a /var symlink
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(checkout, ".agents", "skills"), 0o755); err != nil {
 		t.Fatal(err)
 	}
