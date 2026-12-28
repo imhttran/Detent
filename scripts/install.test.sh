@@ -25,6 +25,14 @@ done
 [ -x "$tmp/v0.0.1/install.sh" ] || fail "release install.sh is not executable"
 ok "release emits install.sh installer asset"
 
+# Run the README's own download and install commands against the local assets.
+steps=$(grep -E '^(curl |sh \./install\.sh )' README.md)
+[ "$(printf '%s\n' "$steps" | wc -l)" -eq 2 ] || fail "README install commands not found: $steps"
+mkdir "$tmp/readme"
+(cd "$tmp/readme" && env HOME="$tmp/readme" VERSION=v0.0.1 PLAT="$plat" BASE="file://$tmp/v0.0.1" sh -euc "$steps") >/dev/null || fail "README install commands"
+"$tmp/readme/.local/share/detent/bin/detent" version | grep -q '^detent v0.0.1 ' || fail "README install version"
+ok "README install commands work against release assets"
+
 prefix="$tmp/prefix"
 sh "$tmp/v0.0.1/install.sh" "$tmp/v0.0.1/detent-v0.0.1-$plat.tar.gz" "$prefix" >/dev/null
 "$prefix/bin/detent" version | grep -q '^detent v0.0.1 ' || fail "clean install version"

@@ -517,7 +517,7 @@ Each archive holds `bin/detent` (static, `CGO_ENABLED=0`) and the tracked skill 
 VERSION=v1.2.3
 PLAT=darwin-arm64   # or linux-amd64 / linux-arm64 / darwin-amd64
 BASE="https://github.com/imhttran/Detent/releases/download/$VERSION"
-curl -fsSLO "$BASE/install.sh" "$BASE/SHA256SUMS" "$BASE/detent-$VERSION-$PLAT.tar.gz"
+curl -fsSL --remote-name-all "$BASE/install.sh" "$BASE/SHA256SUMS" "$BASE/detent-$VERSION-$PLAT.tar.gz"
 sh ./install.sh "detent-$VERSION-$PLAT.tar.gz" "$HOME/.local/share/detent"   # checks SHA256SUMS beside the archive
 export PATH="$HOME/.local/share/detent/bin:$PATH"
 detent version                                   # detent v1.2.3 (go1.27.5 darwin/arm64)
