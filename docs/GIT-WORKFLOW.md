@@ -88,7 +88,7 @@ Example:
 
 `make install-hooks` sets `core.hooksPath=.githooks` for this repository only; global Git configuration is not changed.
 
-`pre-commit` checks the staged index, not the working tree, so partially staged files are judged by what will be committed. It rejects staged whitespace errors and unresolved merge-conflict markers. It never modifies or stages files; stage the corrected file after fixing an error (`git add -p` keeps a partial staging).
+`pre-commit` checks the staged index, not the working tree, so partially staged files are judged by what will be committed. It rejects staged whitespace errors, unresolved merge-conflict markers, staged Go files that are not `gofmt`-formatted, and staged shell scripts with syntax errors. It never modifies or stages files; stage the corrected file after fixing an error (`git add -p` keeps a partial staging).
 
 `pre-push` runs `make verify` (Go formatting, `go vet`, a single combined race-detector and coverage test pass, setup-script tests, skill checks, and build verification) and, on macOS, then `make verify-macos`. Pushes from Linux run only `make verify`. Two narrow fail-closed fast paths are allowed: a push consisting only of branch deletions exits successfully without verification, and a push whose changed paths are all `.githooks/pre-push` or `scripts/pre-push.test.sh` runs `sh -n` on both files plus `make test-scripts` instead of the full gates. Changed paths are the pushed range for branch updates and the merge base with the remote's tracking `HEAD` for new branches; any other path, tag or non-branch ref, malformed ref, mixed push containing a non-allowlisted update, force update, missing remote-tracking base, or unreachable object falls back to the full gates. The hook does not skip or weaken gates outside these documented paths; do not bypass it with `--no-verify`.
 
@@ -117,7 +117,7 @@ Reviewers and the operator should not merge a pull request whose recorded SHA di
 
 Agents do not change branch protection or rulesets. The operator should configure the "Protected main" ruleset as follows:
 
-- Verify the ruleset is enforced.
+- Enable enforcement (it is currently disabled).
 - Require the status check `Verify Go module (ubuntu-latest)` and keep "Require branches to be up to date before merging" on.
 - Do not require `Verify Go module (macos-latest)`: it does not run on pull requests, so requiring it would block every merge.
 - Optionally require the pull request description to carry the macOS verification record (or the allowlist-only hook check result), using a pull request review or template; GitHub cannot verify local runs.

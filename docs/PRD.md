@@ -104,8 +104,7 @@ The target repository is the current working directory; runtime state lives in i
 - Operator skills are manually invoked skills under `.agents/skills/` (currently the read-only `skill-review` utility and the `project-pickup` workflow) and set `disable-model-invocation: true` so agent harnesses do not select them automatically. Detent's planner, result validator, JSON schema, and automatic scheduling accept only the eight lifecycle skills; Detent never dispatches operator skills automatically; an operator-created external schedule may run `project-pickup` (D24). `project-pickup` selects, claims, implements, verifies, and opens a pull request for one eligible GitHub Project issue without adding engine or scheduler behavior.
 - `detent version` prints the build version and platform. Releases ship reproducible darwin/linux (amd64, arm64) archives with `SHA256SUMS` containing the binary and the skill tree, plus a published `install.sh` asset that installs or upgrades them after checksum verification; installed releases auto-discover operator `.env` configuration from the stable install prefix across upgrades (D31). Windows is unsupported; Linux uses the Landlock/seccomp verification sandbox (D30) when the host kernel supports it and fails closed otherwise.
 - Makefile targets are listed by `make help` and documented in the README (including `verify`/`verify-linux`, `verify-macos`, `verify-build`, `verify-stacks`, `install-config`, `dist`, `preflight`, and `smoke`).
-- Git hooks are repository-local; pre-commit is staged-index-only and non-mutating; pre-push runs `make verify` and, on macOS, `make verify-macos`, with narrow fail-closed fast paths for deletion-only branch pushes and changes limited to `.githooks/pre-push` or `scripts/pre-push.test.sh` (shell syntax checks and `make test-scripts`).
-- CI verifies the standalone Go module on Ubuntu for every pull request without provider credentials; macOS CI runs on demand and for release tags, and macOS verification of the final pull request head is run locally before merge outside the pre-push allowlist.
+- Repository hooks, the Ubuntu CI gate, on-demand macOS CI, and the macOS verification record are specified in [GIT-WORKFLOW.md](GIT-WORKFLOW.md) (D14, D15). CI uses no provider credentials.
 
 ### FR-10 GitHub issue integration
 
@@ -152,9 +151,8 @@ Package responsibilities:
 
 ## 4. Risks and limitations
 
-- Verification sandboxing is platform-specific (D30): macOS relies on the deprecated `/usr/bin/sandbox-exec` (fail-closed when missing); Linux requires Landlock ABI >= 4 (Linux 6.7+) on amd64/arm64 and fails closed on unsupported kernels or architectures. Other platforms cannot run real verification sandboxing.
+- Verification sandboxing is platform-specific and fails closed on unsupported hosts. Both backends have documented gaps, including the deprecated macOS `sandbox-exec`, reachable Unix domain sockets on Linux, and no kernel-level `.git`/`.claude` write denial on Linux (D30).
 - Workspace copies are not OS security boundaries; provider tool restrictions and preflight are part of the boundary.
-- The macOS sandbox allows by default with targeted denials; system files, shared temp directories, other loopback services, and ignored workspace paths have documented limits. The Linux allowlist denies TCP including loopback and denies other-process `/proc` entries, but Unix domain sockets remain reachable and the `.git`/`.claude` subpath write denial is not enforceable by Landlock (mitigated by external GitDir, nested-repository refusal, planted-settings removal, and policy checks).
 - Local state is not tamper-evident beyond local files; a per-workflow file lock and path-scoped apply locks enforce one writer per workflow and serialize overlapping applies per host, without a repository-wide lock.
 - Target verification commands are trusted operator configuration; a target config can weaken its own verification if the operator configures weak commands.
 - Real-provider execution depends on local CLIs, authentication, and quota; CI and deterministic tests use the mock provider and injected verifiers.
