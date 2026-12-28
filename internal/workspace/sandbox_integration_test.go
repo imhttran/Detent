@@ -74,15 +74,12 @@ func TestSandboxBaselineVerify(t *testing.T) {
 	if err != nil || string(data) != "verified" {
 		t.Fatalf("sandboxed report = %q, %v", data, err)
 	}
-	// A real toolchain runs successfully inside the sandbox when available.
-	if python, err := sb.ResolveExecutable("python3"); err == nil {
-		if err := sb.CheckExecutable(ctx, python); err != nil {
-			t.Fatalf("python3 not executable in sandbox: %v", err)
-		}
-		pyRes, err := sb.RunVerify(ctx, 30*time.Second, python, "-c", "print('toolchain-ok')")
-		if err != nil || pyRes.ExitCode != 0 || !strings.Contains(pyRes.Stdout, "toolchain-ok") {
-			t.Fatalf("python3 in sandbox: res=%+v err=%v", pyRes, err)
-		}
+	// A real toolchain runs successfully inside the sandbox; python3 is
+	// required so this check is never skipped silently.
+	python := requireSandboxPython(t, sb, ctx)
+	pyRes, err := sb.RunVerify(ctx, 30*time.Second, python, "-c", "print('toolchain-ok')")
+	if err != nil || pyRes.ExitCode != 0 || !strings.Contains(pyRes.Stdout, "toolchain-ok") {
+		t.Fatalf("python3 in sandbox: res=%+v err=%v", pyRes, err)
 	}
 }
 
@@ -171,6 +168,22 @@ func TestSandboxProcessCleanup(t *testing.T) {
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("background descendant wrote the marker: %v", statErr)
 	}
+}
+
+// requireSandboxPython resolves python3 from the sandbox PATH and verifies it
+// is executable inside the sandbox. The integration tests use python3 because
+// shell utilities cannot exercise these behaviors; with RUN_SANDBOX_VERIFY=1
+// a missing python3 must fail the test instead of silently skipping checks.
+func requireSandboxPython(t *testing.T, sb *Sandbox, ctx context.Context) string {
+	t.Helper()
+	python, err := sb.ResolveExecutable("python3")
+	if err != nil {
+		t.Fatalf("python3 is required for real-sandbox integration tests (RUN_SANDBOX_VERIFY=1): %v", err)
+	}
+	if err := sb.CheckExecutable(ctx, python); err != nil {
+		t.Fatalf("python3 not executable in sandbox: %v", err)
+	}
+	return python
 }
 
 func createSandboxIntegrationWorkspace(t *testing.T, id string) (repo, target string, ws *Workspace) {
