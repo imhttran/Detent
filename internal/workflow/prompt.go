@@ -22,12 +22,19 @@ const (
 	maxReleaseVerifyBytes = 24000
 )
 
-func TruncateNotice(s string, limit int) string {
+// The notices say where the cut content can be found. Only tracked files and
+// diffs exist in the workspace; everything else is gone for the task.
+const (
+	inWorkspaceHint = "inspect the workspace for full content"
+	unavailableHint = "the rest is unavailable to this task; do not look for it outside the workspace"
+)
+
+func truncateNotice(s string, limit int, hint string) string {
 	if limit <= 0 || len(s) <= limit {
 		return s
 	}
 	omitted := len(s) - limit
-	return s[:limit] + fmt.Sprintf("\n[... truncated %d bytes; inspect the workspace for full content ...]\n", omitted)
+	return s[:limit] + fmt.Sprintf("\n[... truncated %d bytes; %s ...]\n", omitted, hint)
 }
 
 // PromptReport is filled by BuildPrompt so callers can record prompt size.
@@ -64,18 +71,20 @@ func BuildPrompt(o PromptOptions) (string, error) {
 	}
 	var report PromptReport
 	redacted := false
-	trunc := func(s string, limit int) string {
+	cut := func(s string, limit int, hint string) string {
 		// Redact before truncating so a cut cannot leave a secret prefix.
 		if r := provider.RedactAll(s); r != s {
 			redacted = true
 			s = r
 		}
-		out := TruncateNotice(s, limit)
+		out := truncateNotice(s, limit, hint)
 		if len(out) != len(s) {
 			report.Truncated++
 		}
 		return out
 	}
+	trunc := func(s string, limit int) string { return cut(s, limit, unavailableHint) }
+	truncWorkspace := func(s string, limit int) string { return cut(s, limit, inWorkspaceHint) }
 	write("# Orchestrated lifecycle task\n\n")
 	write("Skill: %s\nTask key: %s\nTask title: %s\nPlan revision: %d\n\n", o.Task.Spec.Skill, o.Task.Spec.Key, o.Task.Spec.Title, o.State.PlanRevision)
 	write("The current working directory is an isolated copy of the repository. Use your available file tools to inspect it; follow the skill instructions and task objective below.\n\n")
@@ -210,35 +219,37 @@ func BuildPrompt(o PromptOptions) (string, error) {
 	ancestors := promptAncestors(o.Task.Spec.Key, o.State)
 	if len(ancestors) > 0 {
 		write("## Ancestor artifacts\n\n")
-		total := 0
+		var refs []state.ArtifactRef
 		for _, key := range ancestors {
-			refs := o.State.LatestArtifacts(key, o.State.PlanRevision)
-			if len(refs) == 0 {
+			refs = append(refs, o.State.LatestArtifacts(key, o.State.PlanRevision)...)
+		}
+		contents := make([]string, len(refs))
+		reserved := 0 // the per-artifact share of the artifacts not yet written
+		for i, ref := range refs {
+			data, err := state.ReadArtifact(o.Store, ref)
+			if err != nil {
+				return "", fmt.Errorf("prompt: %w", err)
+			}
+			contents[i] = string(data)
+			reserved += min(len(data), maxArtifactBytes)
+		}
+		total := 0
+		for i, ref := range refs {
+			reserved -= min(len(contents[i]), maxArtifactBytes)
+			remaining := maxTotalArtifactBytes - total
+			if remaining <= 0 {
+				report.Omitted++
+				write("[omitted over %d-byte budget: %s/%s revision %d attempt %d sha256 %s; %s]\n", maxTotalArtifactBytes, ref.Task, ref.Name, ref.Revision, ref.Attempt, ref.Digest, unavailableHint)
 				continue
 			}
-			for _, ref := range refs {
-				if total >= maxTotalArtifactBytes {
-					report.Omitted++
-					write("[omitted over %d-byte budget: %s/%s revision %d attempt %d sha256 %s; read it from the workspace or state if needed]\n", maxTotalArtifactBytes, ref.Task, ref.Name, ref.Revision, ref.Attempt, ref.Digest)
-					continue
-				}
-				data, err := state.ReadArtifact(o.Store, ref)
-				if err != nil {
-					return "", fmt.Errorf("prompt: %w", err)
-				}
-				remaining := maxTotalArtifactBytes - total
-				limit := maxArtifactBytes
-				if remaining < limit {
-					limit = remaining
-				}
-				content := trunc(string(data), limit)
-				stale := ""
-				if ref.Revision < o.State.PlanRevision {
-					stale = ", from an earlier plan revision: verify it still applies"
-				}
-				write("### %s/%s (revision %d, attempt %d, sha256 %s%s)\n\n%s\n\n", ref.Task, ref.Name, ref.Revision, ref.Attempt, ref.Digest, stale, content)
-				total += len(content)
+			// An artifact may use budget that later ones do not need.
+			content := trunc(contents[i], min(remaining, max(maxArtifactBytes, remaining-reserved)))
+			stale := ""
+			if ref.Revision < o.State.PlanRevision {
+				stale = ", from an earlier plan revision: verify it still applies"
 			}
+			write("### %s/%s (revision %d, attempt %d, sha256 %s%s)\n\n%s\n\n", ref.Task, ref.Name, ref.Revision, ref.Attempt, ref.Digest, stale, content)
+			total += len(content)
 		}
 		if total == 0 {
 			write("No artifacts available.\n\n")
@@ -248,13 +259,13 @@ func BuildPrompt(o PromptOptions) (string, error) {
 	if o.Workspace != nil {
 		write("## Workspace context\n\n")
 		if files, err := o.Workspace.TrackedFiles(); err == nil {
-			write("Tracked files:\n```\n%s\n```\n\n", trunc(strings.Join(files, "\n"), maxListBytes))
+			write("Tracked files:\n```\n%s\n```\n\n", truncWorkspace(strings.Join(files, "\n"), maxListBytes))
 		}
 		if logSummary, err := o.Workspace.LogSummary(); err == nil && strings.TrimSpace(logSummary) != "" {
 			write("Checkpoint log:\n```\n%s\n```\n\n", trunc(strings.TrimSpace(logSummary), maxListBytes))
 		}
 		if stat, err := o.Workspace.DiffStat(); err == nil && strings.TrimSpace(stat) != "" {
-			write("Cumulative diff stat since baseline:\n```\n%s\n```\n\n", trunc(strings.TrimSpace(stat), maxListBytes))
+			write("Cumulative diff stat since baseline:\n```\n%s\n```\n\n", truncWorkspace(strings.TrimSpace(stat), maxListBytes))
 		}
 		if o.Task.Spec.Skill == "review" || o.Task.Spec.Skill == "release" {
 			diff, err := o.Workspace.CumulativeDiff()
@@ -264,7 +275,7 @@ func BuildPrompt(o PromptOptions) (string, error) {
 			if len(diff) == 0 {
 				write("Cumulative diff since baseline: (empty)\n\n")
 			} else {
-				write("Cumulative diff since baseline (baseline..HEAD):\n```diff\n%s\n```\n\n", trunc(string(diff), maxDiffBytes))
+				write("Cumulative diff since baseline (baseline..HEAD):\n```diff\n%s\n```\n\n", truncWorkspace(string(diff), maxDiffBytes))
 			}
 		}
 	}
@@ -295,7 +306,7 @@ func BuildPrompt(o PromptOptions) (string, error) {
 	raw := b.String()
 	out := provider.RedactAll(raw)
 	if redacted || out != raw {
-		out += "\n## Redaction notice\n\nDetent redacted secret-shaped values in this prompt. If a diff or artifact above looks altered, inspect the workspace files directly.\n"
+		out += "\n## Redaction notice\n\nDetent redacted secret-shaped values in this prompt. If a diff above looks altered, inspect the workspace files directly.\n"
 	}
 	if o.Report != nil {
 		report.Bytes = len(out)
