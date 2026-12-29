@@ -36,6 +36,7 @@ func testConfig(t *testing.T, bin string) Config {
 		FallbackEnabled:  true,
 		ClaudeBin:        bin,
 		OllamaBin:        "ollama",
+		LaunchPATH:       filepath.Dir(executableStub(t, "claude")),
 		Timeout:          5 * time.Second,
 		MaxTurns:         10,
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -678,7 +679,7 @@ func TestDotEnvLoadedOnlyFromTrustedDirectory(t *testing.T) {
 func executableStub(t *testing.T, name string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho stub\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -708,7 +709,8 @@ func TestProviderSpecificCommandConstruction(t *testing.T) {
 	ollamaBin := executableStub(t, "ollama")
 
 	cfg := Config{
-		Root: t.TempDir(), VarRoot: t.TempDir(),
+		LaunchPATH: filepath.Dir(executableStub(t, "claude")),
+		Root:       t.TempDir(), VarRoot: t.TempDir(),
 		PrimaryProvider: ProviderOllama, PrimaryModel: DefaultPrimaryModel,
 		FallbackProvider: ProviderClaude, FallbackModel: DefaultFallbackModel,
 		FallbackEnabled: true, ClaudeBin: claudeBin, OllamaBin: ollamaBin,
@@ -839,7 +841,8 @@ func TestRoleIndependentResponseAttribution(t *testing.T) {
 	claudeBin := makeFakeCLI(t, "cat >/dev/null\nprintf '%s\\n' '"+envelope+"'\n")
 	ollamaBin := makeFakeCLI(t, "cat >/dev/null\nprintf '%s\\n' '"+envelope+"'\n")
 	cfg := Config{
-		Root: t.TempDir(), VarRoot: t.TempDir(),
+		LaunchPATH: filepath.Dir(executableStub(t, "claude")),
+		Root:       t.TempDir(), VarRoot: t.TempDir(),
 		PrimaryProvider: ProviderOllama, PrimaryModel: DefaultPrimaryModel,
 		FallbackProvider: ProviderClaude, FallbackModel: DefaultFallbackModel,
 		FallbackEnabled: true, ClaudeBin: claudeBin, OllamaBin: ollamaBin,
@@ -1093,7 +1096,8 @@ func TestOllamaVersionUsesIsolatedEnvironment(t *testing.T) {
 	ollamaBin := executableStub(t, "ollama")
 	runner := &recordingRunner{result: workspace.Result{ExitCode: 0, Stdout: "ollama version 0.9.0\n"}}
 	cfg := Config{
-		Root: t.TempDir(), VarRoot: t.TempDir(),
+		LaunchPATH: filepath.Dir(executableStub(t, "claude")),
+		Root:       t.TempDir(), VarRoot: t.TempDir(),
 		PrimaryProvider: ProviderOllama, PrimaryModel: DefaultPrimaryModel,
 		FallbackProvider: ProviderClaude, FallbackModel: DefaultFallbackModel,
 		FallbackEnabled: true, ClaudeBin: executableStub(t, "claude"), OllamaBin: ollamaBin,
@@ -1103,11 +1107,15 @@ func TestOllamaVersionUsesIsolatedEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProviderVersion: %v", err)
 	}
-	if version != "ollama version 0.9.0" {
+	if version != "ollama version 0.9.0; Claude Code ollama version 0.9.0" {
 		t.Fatalf("version = %q", version)
 	}
-	if len(runner.commands) != 1 {
-		t.Fatalf("commands = %d, want 1", len(runner.commands))
+	if len(runner.commands) != 2 {
+		t.Fatalf("commands = %d, want 2", len(runner.commands))
+	}
+	// Claude Code is read in the same isolated environment as Ollama.
+	if got := runner.commands[1]; got.Name != filepath.Join(cfg.LaunchPATH, "claude") || got.Dir != runner.commands[0].Dir || !slices.Equal(got.Env, runner.commands[0].Env) {
+		t.Fatalf("unexpected Claude Code version command: %+v", got)
 	}
 	cmd := runner.commands[0]
 	if cmd.Name != ollamaBin || len(cmd.Args) != 1 || cmd.Args[0] != "--version" {
