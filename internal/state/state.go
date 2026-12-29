@@ -225,6 +225,8 @@ type State struct {
 	FallbackModel    string `json:"fallback_model,omitempty"`
 	ReviewerProvider string `json:"reviewer_provider,omitempty"`
 	ReviewerModel    string `json:"reviewer_model,omitempty"`
+	// ReviewerIndex is the next reviewer model list index for lifecycle review dispatches.
+	ReviewerIndex int `json:"reviewer_index,omitempty"`
 	// ReviewerConfigured records whether reviewer bindings were configured when
 	// the workflow started; unset legacy states keep primary review routing.
 	ReviewerConfigured bool `json:"reviewer_configured,omitempty"`

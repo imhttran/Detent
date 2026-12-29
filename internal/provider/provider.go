@@ -17,6 +17,9 @@ type Request struct {
 	Revision     int
 	Mutating     bool
 	Profile      string
+	// ModelOverride selects a model for this attempt instead of the profile
+	// default; used for ordered reviewer model cycling.
+	ModelOverride string
 	// WriteScope and ProtectedPaths bound the file changes of a mutating task.
 	WriteScope     []string
 	ProtectedPaths []string
