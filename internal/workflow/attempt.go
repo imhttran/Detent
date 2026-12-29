@@ -161,16 +161,17 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		}
 	}
 	resp, perr := s.prov.RunTask(ctx, provider.Request{
-		TaskKey:      spec.Key,
-		Skill:        spec.Skill,
-		Prompt:       prompt,
-		WorkspaceDir: s.ws.Dir,
-		WorkRoot:     s.store.Dir(),
-		OutputDir:    s.store.ProviderDir(),
-		Attempt:      info.attempt,
-		Revision:     info.revision,
-		Mutating:     spec.Mutating,
-		Profile:      info.profile,
+		TaskKey:       spec.Key,
+		Skill:         spec.Skill,
+		Prompt:        prompt,
+		WorkspaceDir:  s.ws.Dir,
+		WorkRoot:      s.store.Dir(),
+		OutputDir:     s.store.ProviderDir(),
+		Attempt:       info.attempt,
+		Revision:      info.revision,
+		Mutating:      spec.Mutating,
+		Profile:       info.profile,
+		ModelOverride: info.modelOverride,
 
 		WriteScope:     spec.WriteScope,
 		ProtectedPaths: s.e.policy().ProtectedPaths(),

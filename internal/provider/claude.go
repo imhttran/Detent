@@ -282,6 +282,13 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 	if berr != nil {
 		return Response{}, &Error{Kind: ErrProvider, Message: berr.Error()}
 	}
+	if req.ModelOverride != "" {
+		if err := validateModel(profileLabel(profile), req.ModelOverride); err != nil {
+			return Response{}, &Error{Kind: ErrProvider, Message: "provider: " + err.Error()}
+		}
+		binding.Model = req.ModelOverride
+		cfg = cfg.withBinding(profile, binding)
+	}
 	if req.Mutating {
 		if _, err := EditPermissionArgs(req.WriteScope, req.ProtectedPaths); err != nil {
 			return Response{}, &Error{Kind: ErrPolicy, Message: "refusing to launch provider: " + err.Error()}

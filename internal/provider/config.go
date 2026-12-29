@@ -151,6 +151,84 @@ func validateModel(role, model string) error {
 	return nil
 }
 
+// ParseReviewerModels parses the comma-separated reviewer model setting in
+// order, trimming whitespace around entries. Empty entries and invalid model
+// names are rejected; duplicates are preserved.
+func ParseReviewerModels(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		model := strings.TrimSpace(part)
+		if model == "" {
+			return nil, fmt.Errorf("reviewer model list contains an empty entry")
+		}
+		if err := validateModel("reviewer", model); err != nil {
+			return nil, err
+		}
+		out = append(out, model)
+	}
+	return out, nil
+}
+
+// ReviewerModelList returns the ordered reviewer models, or nil when reviewer
+// settings are unset.
+func (c Config) ReviewerModelList() ([]string, error) {
+	if c.ReviewerProvider == "" && c.ReviewerModel == "" {
+		return nil, nil
+	}
+	if c.ReviewerProvider == "" {
+		return nil, fmt.Errorf("reviewer provider must be set when reviewer model is set")
+	}
+	if strings.TrimSpace(c.ReviewerModel) == "" {
+		return nil, fmt.Errorf("reviewer model must be set when reviewer provider is set")
+	}
+	if err := ValidateProviderName(c.ReviewerProvider); err != nil {
+		return nil, fmt.Errorf("reviewer %w", err)
+	}
+	return ParseReviewerModels(c.ReviewerModel)
+}
+
+// ReviewerBindings returns one ordered provider/model binding per configured
+// reviewer model.
+func (c Config) ReviewerBindings() ([]RoleBinding, error) {
+	models, err := c.ReviewerModelList()
+	if err != nil {
+		return nil, err
+	}
+	if len(models) == 0 {
+		return nil, nil
+	}
+	out := make([]RoleBinding, len(models))
+	for i, model := range models {
+		out[i] = RoleBinding{Provider: c.ReviewerProvider, Model: model}
+	}
+	return out, nil
+}
+
+// withBinding returns a copy of the configuration with one profile bound to
+// the given provider/model pair.
+func (c Config) withBinding(profile string, binding RoleBinding) Config {
+	switch profile {
+	case "", ProfilePrimary:
+		c.PrimaryProvider, c.PrimaryModel = binding.Provider, binding.Model
+	case ProfileFallback:
+		c.FallbackProvider, c.FallbackModel = binding.Provider, binding.Model
+	case ProfileReviewer:
+		c.ReviewerProvider, c.ReviewerModel = binding.Provider, binding.Model
+	default:
+		profiles := make(map[string]RoleBinding, len(c.Profiles))
+		for name, b := range c.Profiles {
+			profiles[name] = b
+		}
+		profiles[profile] = binding
+		c.Profiles = profiles
+	}
+	return c
+}
+
 func validateBinary(name, bin, root, varRoot string) error {
 	if strings.TrimSpace(bin) == "" {
 		return fmt.Errorf("%s binary must not be empty", name)
@@ -192,13 +270,13 @@ func (c Config) Validate() error {
 		if c.ReviewerProvider == "" {
 			return fmt.Errorf("reviewer provider must be set when reviewer model is set")
 		}
-		if c.ReviewerModel == "" {
+		if strings.TrimSpace(c.ReviewerModel) == "" {
 			return fmt.Errorf("reviewer model must be set when reviewer provider is set")
 		}
 		if err := ValidateProviderName(c.ReviewerProvider); err != nil {
 			return fmt.Errorf("reviewer %w", err)
 		}
-		if err := validateModel("reviewer", c.ReviewerModel); err != nil {
+		if _, err := ParseReviewerModels(c.ReviewerModel); err != nil {
 			return err
 		}
 	}
@@ -216,27 +294,36 @@ func (c Config) Validate() error {
 
 // ReviewerConfigured reports whether both reviewer settings are present.
 func (c Config) ReviewerConfigured() bool {
-	return c.ReviewerProvider != "" && c.ReviewerModel != ""
+	return c.ReviewerProvider != "" && strings.TrimSpace(c.ReviewerModel) != ""
 }
 
-// ReviewerIndependent reports whether reviews use a configured binding that
+// ReviewerIndependent reports whether every configured reviewer binding
 // differs from the implementation primary and, when enabled, fallback bindings.
 func (c Config) ReviewerIndependent() bool {
 	c = c.WithDefaults()
 	if !c.ReviewerConfigured() {
 		return false
 	}
-	reviewer, err := c.Binding(ProfileReviewer)
-	if err != nil {
+	bindings, err := c.ReviewerBindings()
+	if err != nil || len(bindings) == 0 {
 		return false
 	}
 	primary, err := c.Binding(ProfilePrimary)
-	if err != nil || reviewer == primary {
+	if err != nil {
 		return false
 	}
+	var fallback RoleBinding
 	if c.FallbackEnabled {
-		fallback, err := c.Binding(ProfileFallback)
-		if err != nil || reviewer == fallback {
+		fallback, err = c.Binding(ProfileFallback)
+		if err != nil {
+			return false
+		}
+	}
+	for _, reviewer := range bindings {
+		if reviewer == primary {
+			return false
+		}
+		if c.FallbackEnabled && reviewer == fallback {
 			return false
 		}
 	}
@@ -258,7 +345,14 @@ func (c Config) Binding(profile string) (RoleBinding, error) {
 		if c.ReviewerProvider == "" && c.ReviewerModel == "" {
 			binding = RoleBinding{Provider: c.PrimaryProvider, Model: c.PrimaryModel}
 		} else {
-			binding = RoleBinding{Provider: c.ReviewerProvider, Model: c.ReviewerModel}
+			bindings, err := c.ReviewerBindings()
+			if err != nil {
+				return RoleBinding{}, fmt.Errorf("provider: %w", err)
+			}
+			if len(bindings) == 0 {
+				return RoleBinding{}, fmt.Errorf("provider: reviewer model must be set when reviewer provider is set")
+			}
+			binding = bindings[0]
 		}
 	default:
 		var ok bool

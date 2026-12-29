@@ -240,6 +240,11 @@ func (e *Engine) reviewIndependent(st *state.State, route provider.TaskRoute) bo
 	if err != nil {
 		return false
 	}
+	return e.reviewIndependentForBinding(st, review)
+}
+
+func (e *Engine) reviewIndependentForBinding(st *state.State, review provider.RoleBinding) bool {
+	cfg := e.configFor(st)
 	primary, err := cfg.Binding(provider.ProfilePrimary)
 	if err != nil || review == primary {
 		return false
@@ -274,6 +279,10 @@ func (e *Engine) reviewIndependent(st *state.State, route provider.TaskRoute) bo
 }
 
 func (e *Engine) attemptIdentity(st *state.State, profile string) (string, string) {
+	return e.attemptIdentityFor(st, profile, "")
+}
+
+func (e *Engine) attemptIdentityFor(st *state.State, profile, modelOverride string) (string, string) {
 	if st != nil && st.Provider == provider.ProviderMock {
 		return provider.ProviderMock, "mock"
 	}
@@ -284,6 +293,9 @@ func (e *Engine) attemptIdentity(st *state.State, profile string) (string, strin
 			return st.Provider, ""
 		}
 		return "", ""
+	}
+	if modelOverride != "" {
+		b.Model = modelOverride
 	}
 	return b.Provider, b.Model
 }
@@ -406,8 +418,15 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 	st.FallbackProvider = cfg.FallbackProvider
 	st.FallbackModel = cfg.FallbackModel
 	st.ReviewerProvider = cfg.ReviewerProvider
-	st.ReviewerModel = cfg.ReviewerModel
 	st.ReviewerConfigured = cfg.ReviewerConfigured()
+	st.ReviewerModel = ""
+	if st.ReviewerConfigured {
+		reviewerModels, merr := cfg.ReviewerModelList()
+		if merr != nil {
+			return nil, fmt.Errorf("workflow: %w", merr)
+		}
+		st.ReviewerModel = strings.Join(reviewerModels, ",")
+	}
 	st.ProviderProfiles = persistProviderProfiles(cfg.Profiles)
 	st.SkillOverrides = persistProviderOverrides(cfg.SkillOverrides)
 	st.TaskOverrides = persistProviderOverrides(cfg.TaskOverrides)
@@ -491,8 +510,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) (*state.State, error)
 		"plan_revision":     st.PlanRevision,
 	}
 	if st.ReviewerConfigured {
-		startDetail["reviewer_provider"] = cfg.ReviewerProvider
-		startDetail["reviewer_model"] = cfg.ReviewerModel
+		startDetail["reviewer_provider"] = st.ReviewerProvider
+		startDetail["reviewer_model"] = st.ReviewerModel
 		startDetail["reviewer_independent"] = cfg.ReviewerIndependent()
 	}
 	if len(cfg.Profiles) > 0 {
@@ -862,6 +881,7 @@ type attemptInfo struct {
 	revision          int
 	provider          string
 	model             string
+	modelOverride     string
 	reviewIndependent bool
 	durationMS        int64
 	providerErr       *provider.Error
@@ -1214,10 +1234,33 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			}
 			profile = route.Fallback
 		}
+		selectedReviewer := provider.RoleBinding{}
+		selectedModel := ""
+		if review && !fallbackAttempt && profile == provider.ProfileReviewer {
+			bindings, berr := s.e.configFor(s.st).ReviewerBindings()
+			if berr != nil {
+				task.Status = state.TaskFailed
+				task.LastError = "reviewer model list: " + berr.Error()
+				return nil, s.failWorkflow("task " + task.Spec.Key + " reviewer model list: " + berr.Error())
+			}
+			if len(bindings) > 0 {
+				idx := s.st.ReviewerIndex % len(bindings)
+				if idx < 0 {
+					idx = 0
+				}
+				selectedReviewer = bindings[idx]
+				s.st.ReviewerIndex = (idx + 1) % len(bindings)
+				selectedModel = selectedReviewer.Model
+			}
+		}
 		cooldownWait, cooldownUntil := s.profileCooldownWait(profile, now)
 		independent := false
 		if review {
-			independent = s.e.reviewIndependent(s.st, route)
+			if selectedReviewer.Model != "" {
+				independent = s.e.reviewIndependentForBinding(s.st, selectedReviewer)
+			} else {
+				independent = s.e.reviewIndependent(s.st, route)
+			}
 			task.ReviewIndependent = &independent
 		}
 		task.Attempts++
@@ -1248,10 +1291,11 @@ func (s *session) prepareBatch(batch []*state.TaskState) ([]attemptInfo, error) 
 			origin:            origin,
 			fault:             faultName,
 			revision:          s.st.PlanRevision,
+			modelOverride:     selectedModel,
 			reviewIndependent: independent,
 			cooldownWait:      cooldownWait,
 		}
-		info.provider, info.model = s.e.attemptIdentity(s.st, profile)
+		info.provider, info.model = s.e.attemptIdentityFor(s.st, profile, selectedModel)
 		if faultName != "" {
 			info.provider, info.model = "controlled_fault", "controlled_fault"
 		}
