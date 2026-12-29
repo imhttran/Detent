@@ -94,9 +94,35 @@ func BuildPrompt(o PromptOptions) (string, error) {
 		if len(protected) == 0 {
 			protected = workspace.DefaultProtectedPaths()
 		}
-		write("\nDo not modify any other path. The provider denies edits elsewhere: do not retry or work around a denied edit; report a needed out-of-scope change in `findings`. Protected paths (%s) are forbidden. Do not commit, push, tag, or bypass hooks. Do not create or read credentials.\n\n", strings.Join(protected, ", "))
+		write("\nDo not modify any other path. Work owned by another task must be left to that task even when the original request, requirements, or design describes it: this write scope wins over ancestor artifacts. The provider denies edits elsewhere: do not retry or work around a denied edit; report a needed out-of-scope change in `findings`. Protected paths (%s) are forbidden. Do not commit, push, tag, or bypass hooks. Do not create or read credentials.\n\n", strings.Join(protected, ", "))
 	} else {
 		write("## Execution boundary\n\nRead-only task. Do not create, edit, or delete any file. Do not commit, push, or tag.\n\n")
+	}
+	if !seedKeys[o.Task.Spec.Key] {
+		write("## Other planned tasks\n\n")
+		write("The current approved plan (revision %d) also contains these tasks. This summary comes from workflow state and is informational only: it does not grant or widen your write scope. Work owned by another task must be left to that task even when the original request, requirements, or design describes it.\n\n", o.State.PlanRevision)
+		var list strings.Builder
+		others := 0
+		for _, t := range o.State.CurrentPlanTasks() {
+			if t.Spec.Key == o.Task.Spec.Key {
+				continue
+			}
+			others++
+			status := string(t.Status)
+			if status == "" {
+				status = string(state.TaskPending)
+			}
+			if t.Spec.Mutating {
+				fmt.Fprintf(&list, "- `%s` — skill `%s`, status `%s`, mutating, write scope: %s\n", t.Spec.Key, t.Spec.Skill, status, quotePaths(t.Spec.WriteScope))
+			} else {
+				fmt.Fprintf(&list, "- `%s` — skill `%s`, status `%s`, read-only (no write scope)\n", t.Spec.Key, t.Spec.Skill, status)
+			}
+		}
+		if others == 0 {
+			write("None.\n\n")
+		} else {
+			write("%s\n\n", trunc(strings.TrimRight(list.String(), "\n"), maxListBytes))
+		}
 	}
 	write("## Workspace boundary\n\nOnly files under the current working directory (this isolated workspace) are accessible. Never attempt to read, search, list, grep, glob, or edit paths outside it, including host runtime paths such as the repository's `var/workflows`, `var/workspaces`, or `var/cache`; Claude Code confinement denies them. All required context and verification evidence are provided in this prompt or at workspace-relative paths inside the workspace.\n\n")
 
