@@ -1022,7 +1022,19 @@ func reportOutcome(st *state.State, err error, verb string) int {
 			}
 			fmt.Fprintf(os.Stderr, "%s failed: %v\n", verb, err)
 			if st != nil {
-				fmt.Fprintf(os.Stderr, "Recovery: inspect with `detent timeline %[1]s` and `detent status %[1]s`; if the failed task has attempt budget left, continue with `detent resume %[1]s`.\n", st.ID)
+				prefix := fmt.Sprintf("Recovery: inspect with `detent timeline %s` and `detent status %s`", st.ID, st.ID)
+				switch st.Status {
+				case state.StatusFailed:
+					if reason := workflow.RecoveryBlocker(st); reason != nil {
+						fmt.Fprintf(os.Stderr, "%s; %v.\n", prefix, reason)
+					} else {
+						fmt.Fprintf(os.Stderr, "%s; continue with `detent resume %s`.\n", prefix, st.ID)
+					}
+				case state.StatusCompleted:
+					fmt.Fprintf(os.Stderr, "%s.\n", prefix)
+				default:
+					fmt.Fprintf(os.Stderr, "%s; continue with `detent resume %s`.\n", prefix, st.ID)
+				}
 			}
 			return 1
 		}

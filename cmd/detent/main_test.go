@@ -566,15 +566,87 @@ func TestReportCommand(t *testing.T) {
 }
 
 func TestReportOutcomeFailurePrintsRecovery(t *testing.T) {
-	r, w, _ := os.Pipe()
-	old := os.Stderr
-	os.Stderr = w
-	code := reportOutcome(&state.State{ID: "wf-1", Status: state.StatusFailed}, errors.New("boom"), "run")
-	os.Stderr = old
-	w.Close()
-	out, _ := io.ReadAll(r)
-	if code != 1 || !strings.Contains(string(out), "detent resume wf-1") || !strings.Contains(string(out), "detent timeline wf-1") {
-		t.Fatalf("code=%d recovery output missing: %q", code, out)
+	failedTask := func(key string, attempts, maxAttempts int, unrecoverable bool) state.TaskState {
+		return state.TaskState{
+			Spec:          state.TaskSpec{Key: key, MaxAttempts: maxAttempts},
+			Status:        state.TaskFailed,
+			Attempts:      attempts,
+			Unrecoverable: unrecoverable,
+		}
+	}
+	tests := []struct {
+		name    string
+		status  state.Status
+		tasks   []state.TaskState
+		want    []string
+		notWant []string
+	}{
+		{
+			name:    "recoverable with attempts left",
+			tasks:   []state.TaskState{failedTask("impl", 1, 2, false)},
+			want:    []string{"detent timeline wf-1", "detent status wf-1", "detent resume wf-1"},
+			notWant: []string{"start a new workflow", "cannot resume"},
+		},
+		{
+			name:    "unrecoverable with attempts left",
+			tasks:   []state.TaskState{failedTask("impl-strict-store-validation", 1, 2, true)},
+			want:    []string{"detent timeline wf-1", "detent status wf-1", "non-recoverable", "start a new workflow"},
+			notWant: []string{"detent resume wf-1"},
+		},
+		{
+			name:    "attempts used up",
+			tasks:   []state.TaskState{failedTask("impl", 2, 2, false)},
+			want:    []string{"detent timeline wf-1", "detent status wf-1", "exhausted its attempt budget (2/2)", "start a new workflow"},
+			notWant: []string{"detent resume wf-1"},
+		},
+		{
+			name: "no failed task",
+			tasks: []state.TaskState{
+				{Spec: state.TaskSpec{Key: "impl", MaxAttempts: 2}, Status: state.TaskDone, Attempts: 1},
+			},
+			want:    []string{"detent timeline wf-1", "detent status wf-1", "without a recoverable task", "start a new workflow"},
+			notWant: []string{"detent resume wf-1"},
+		},
+		{
+			name: "several failed tasks with one unrecoverable",
+			tasks: []state.TaskState{
+				failedTask("impl", 1, 2, false),
+				failedTask("release", 1, 2, true),
+			},
+			want:    []string{"detent timeline wf-1", "detent status wf-1", "task release failed a non-recoverable", "start a new workflow"},
+			notWant: []string{"detent resume wf-1"},
+		},
+		{
+			name:    "completed workflow does not suggest resume",
+			status:  state.StatusCompleted,
+			want:    []string{"detent timeline wf-1", "detent status wf-1"},
+			notWant: []string{"detent resume wf-1", "start a new workflow"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.status
+			if status == "" {
+				status = state.StatusFailed
+			}
+			st := &state.State{ID: "wf-1", Status: status, Tasks: tc.tasks}
+			_, errOut, code := captureOutput(t, func() int {
+				return reportOutcome(st, errors.New("boom"), "run")
+			})
+			if code != 1 {
+				t.Fatalf("code=%d stderr=%q", code, errOut)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(errOut, want) {
+					t.Fatalf("stderr missing %q: %q", want, errOut)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(errOut, notWant) {
+					t.Fatalf("stderr unexpectedly contains %q: %q", notWant, errOut)
+				}
+			}
+		})
 	}
 }
 
