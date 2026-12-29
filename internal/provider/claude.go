@@ -158,6 +158,9 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 		if err != nil {
 			return preparedInvocation{}, fmt.Errorf("provider: find %s: %w", cfg.OllamaBin, err)
 		}
+		if _, err := ollamaClaude(cfg); err != nil {
+			return preparedInvocation{}, fmt.Errorf("provider: refusing to launch: %w", err)
+		}
 		workRoot := opts.WorkRoot
 		if workRoot == "" {
 			workRoot = os.TempDir()
@@ -184,7 +187,7 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 		args := append([]string{"launch", "claude", "--model", binding.Model, "--yes", "--"}, claudeArgs...)
 		inv.name = ollama
 		inv.args = args
-		inv.env = ollamaEnv(tempHome)
+		inv.env = ollamaEnv(tempHome, cfg.LaunchPATH)
 		inv.cleanup = func() { _ = os.RemoveAll(tempHome) }
 		return inv, nil
 	}

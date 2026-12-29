@@ -75,6 +75,9 @@ type Config struct {
 	// Pricing holds operator-configured per-model rates used only to estimate
 	// cost when a provider reports tokens but no cost.
 	Pricing map[string]Price
+	// LaunchPATH replaces the fixed PATH of Ollama launches. Tests only: no
+	// setting or flag sets it.
+	LaunchPATH string
 }
 
 // RoleBinding is the provider identity and model bound to an execution role or
@@ -670,16 +673,39 @@ func claudeEnv() []string {
 	return env
 }
 
+// ollamaClaude returns the Claude Code executable `ollama launch claude` will
+// run. Ollama looks on PATH, then under HOME, which is empty for every Detent
+// launch; finding neither, `--yes` downloads and installs the latest release.
+// Refusing here keeps an unverified binary from ever being launched.
+func ollamaClaude(cfg Config) (string, error) {
+	dirs := cfg.LaunchPATH
+	if dirs == "" {
+		dirs = defaultPATH()
+	}
+	for _, dir := range filepath.SplitList(dirs) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if p, err := exec.LookPath(filepath.Join(dir, DefaultClaudeBin)); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("Claude Code %q not found in %s, where `ollama launch claude` looks for it; install or link it there (DETENT_CLAUDE_BIN does not apply to Ollama)", DefaultClaudeBin, dirs)
+}
+
 // ollamaEnv is the allowlisted environment for the Ollama-hosted Claude
 // identity. It isolates HOME, Claude configuration, and temporary files while
 // forwarding the existing Ollama API key when present.
-func ollamaEnv(tempHome string) []string {
+func ollamaEnv(tempHome, path string) []string {
 	user := os.Getenv("USER")
 	if user == "" {
 		user = "detent"
 	}
+	if path == "" {
+		path = defaultPATH()
+	}
 	env := []string{
-		"PATH=" + defaultPATH(),
+		"PATH=" + path,
 		"HOME=" + tempHome,
 		"CLAUDE_CONFIG_DIR=" + filepath.Join(tempHome, ".claude"),
 		"TMPDIR=" + filepath.Join(tempHome, "tmp"),

@@ -145,7 +145,9 @@ func ClaudeVersion(ctx context.Context, runner workspace.Runner, cfg Config) (st
 	return runVersion(ctx, runner, bin, claudeEnv(), "claude", os.TempDir())
 }
 
-// OllamaVersion runs the Ollama CLI --version in an isolated temporary home.
+// OllamaVersion reports the versions of the Ollama CLI and of the Claude Code
+// it launches, both read in an isolated temporary home. Claude Code enforces the
+// tool and permission rules, so a change to either makes preflight stale.
 func OllamaVersion(ctx context.Context, runner workspace.Runner, cfg Config) (string, error) {
 	cfg = cfg.WithDefaults()
 	bin, err := resolveBin(cfg.OllamaBin)
@@ -166,7 +168,20 @@ func OllamaVersion(ctx context.Context, runner workspace.Runner, cfg Config) (st
 	if err := os.MkdirAll(filepath.Join(tempHome, "tmp"), 0o700); err != nil {
 		return "", fmt.Errorf("preflight: create isolated Ollama temp dir: %w", err)
 	}
-	return runVersion(ctx, runner, bin, ollamaEnv(tempHome), "ollama", tempHome)
+	claudeBin, err := ollamaClaude(cfg)
+	if err != nil {
+		return "", fmt.Errorf("preflight: %w", err)
+	}
+	env := ollamaEnv(tempHome, cfg.LaunchPATH)
+	ollama, err := runVersion(ctx, runner, bin, env, "ollama", tempHome)
+	if err != nil {
+		return "", err
+	}
+	claude, err := runVersion(ctx, runner, claudeBin, env, "claude", tempHome)
+	if err != nil {
+		return "", err
+	}
+	return ollama + "; Claude Code " + claude, nil
 }
 
 func runVersion(ctx context.Context, runner workspace.Runner, bin string, env []string, name, dir string) (string, error) {
