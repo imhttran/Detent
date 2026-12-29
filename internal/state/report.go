@@ -84,6 +84,8 @@ type ReportVerification struct {
 	Passed           int `json:"passed"`
 	Failed           int `json:"failed"`
 	PolicyViolations int `json:"policy_violations"`
+	// AttemptsWithDenials counts attempts in which the provider refused a tool call.
+	AttemptsWithDenials int `json:"attempts_with_permission_denials"`
 }
 
 type ReportOutcome struct {
@@ -228,6 +230,8 @@ func BuildReport(st *State, events []Event, redact func(string) string) Report {
 			rep.Verification.Failed++
 		case e.Type == EventPolicy && e.Outcome == "violation":
 			rep.Verification.PolicyViolations++
+		case e.Type == EventPolicy && e.Outcome == "permission_denied":
+			rep.Verification.AttemptsWithDenials++
 		}
 	}
 	rep.Limitations = reportLimitations(st, rep, events)
@@ -296,7 +300,7 @@ func RenderMarkdown(r Report) string {
 	for _, a := range r.Approvals {
 		fmt.Fprintf(&b, "- %s %s r%s %s by %s (policy %s) at %s, subject %s\n", cell(a.Kind), cell(a.Task), cell(a.Revision), cell(a.Decision), cell(a.Actor), cell(a.Policy), cell(a.At), cell(a.SubjectHash))
 	}
-	fmt.Fprintf(&b, "\n## Verification\n\nPassed: %s, failed: %s, policy violations: %s\n", cell(r.Verification.Passed), cell(r.Verification.Failed), cell(r.Verification.PolicyViolations))
+	fmt.Fprintf(&b, "\n## Verification\n\nPassed: %s, failed: %s, policy violations: %s, attempts with permission denials: %s\n", cell(r.Verification.Passed), cell(r.Verification.Failed), cell(r.Verification.PolicyViolations), cell(r.Verification.AttemptsWithDenials))
 	fmt.Fprintf(&b, "\n## Outcome\n\nStatus %s: %s tasks completed, %s failed, %s not finished.", cell(r.Outcome.Status), cell(r.Outcome.TasksCompleted), cell(r.Outcome.TasksFailed), cell(r.Outcome.TasksOther))
 	if r.Outcome.Pending != "" {
 		fmt.Fprintf(&b, " Waiting on %s.", cell(r.Outcome.Pending))

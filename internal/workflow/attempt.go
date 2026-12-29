@@ -100,6 +100,14 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 			return res
 		}
 	}
+	// The plan was checked against these scopes, but a resume can load a
+	// narrower configuration; never let the provider write beyond it.
+	for _, entry := range spec.WriteScope {
+		if !workspace.ScopeAuthorized(entry, s.e.policy().AuthorizedWriteScopes) {
+			res.perr = provider.NewError(provider.ErrPolicy, "write scope %q is outside authorized_write_scopes; provider not launched", entry)
+			return res
+		}
+	}
 	var releaseCheck string
 	if spec.Skill == "release" {
 		vr, verr := s.verifier.VerifyAll(ctx)
@@ -163,9 +171,13 @@ func (s *session) executeAttempt(ctx context.Context, info attemptInfo, spec sta
 		Revision:     info.revision,
 		Mutating:     spec.Mutating,
 		Profile:      info.profile,
+
+		WriteScope:     spec.WriteScope,
+		ProtectedPaths: s.e.policy().ProtectedPaths(),
 	})
 	res.duration = resp.Duration
 	res.usage = resp.Usage
+	res.denials = resp.PermissionDenials
 	if resp.Provider != "" {
 		res.provider = resp.Provider
 	}

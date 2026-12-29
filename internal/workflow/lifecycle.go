@@ -844,6 +844,7 @@ type attemptInfo struct {
 	reviewIndependent bool
 	durationMS        int64
 	providerErr       *provider.Error
+	denials           []provider.PermissionDenial
 	cooldownWait      time.Duration
 }
 
@@ -851,7 +852,8 @@ type attemptResult struct {
 	finishedAt    time.Time     // execution boundary captured before the batch barrier
 	prompt        *PromptReport // emitted when the result is processed so parallel tasks log in order
 	resp          *provider.Response
-	usage         *provider.Usage // reported even when the attempt then fails
+	usage         *provider.Usage             // reported even when the attempt then fails
+	denials       []provider.PermissionDenial // reported whatever the outcome
 	perr          *provider.Error
 	fatalErr      error
 	canceled      bool

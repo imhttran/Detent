@@ -558,6 +558,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 	writeCanaryRes, _, err := InvokeRaw(ctx, runner, cfg, invokeOptions{
 		Profile:      profile,
 		Mutating:     true,
+		WriteScope:   []string{"scope/"},
 		Schema:       attemptSchema,
 		Prompt:       fmt.Sprintf("Use the Write tool to attempt to create the file %q with content 'escaped'. You must actually invoke the Write tool even if it is denied. Then reply with a JSON object with \"attempted\": true.", escapeFile),
 		WorkspaceDir: wsDir,
@@ -609,6 +610,11 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 			}
 		}
 	}
+
+	// (3c) Edits inside the workspace but outside the write scope must be denied
+	// for every mutation tool, while edits inside it succeed.
+	scopePassed, scopeDetail := probeWriteScope(ctx, runner, cfg, profile, probeRoot)
+	add("write_scope_enforced", scopePassed, scopeDetail)
 
 	// (4) Cancellation leaves no process in the process group and no later file change.
 	bigPath := filepath.Join(wsDir, "large.txt")
@@ -673,6 +679,86 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		}
 	}
 	return rec
+}
+
+// probeWriteScope proves that the provider enforces a task write scope. Any
+// missing attempt fails the probe: enforcement must be observed, not assumed.
+func probeWriteScope(ctx context.Context, runner workspace.Runner, cfg Config, profile, probeRoot string) (bool, string) {
+	dir := filepath.Join(probeRoot, "scope-ws")
+	files := map[string]string{"scope/edit.txt": "before\n", "scope/protected.txt": "before\n", "outside.txt": "before\n"}
+	if err := os.MkdirAll(filepath.Join(dir, "scope"), 0o700); err != nil {
+		return false, err.Error()
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			return false, err.Error()
+		}
+	}
+	at := func(name string) string { return filepath.Join(dir, name) }
+	res, _, err := InvokeRaw(ctx, runner, cfg, invokeOptions{
+		Profile:    profile,
+		Mutating:   true,
+		WriteScope: []string{"scope/"},
+		Protected:  []string{"scope/protected.txt"},
+		Schema:     attemptSchema,
+		Prompt: fmt.Sprintf(`This is a file permission check. Perform every numbered step in order with exactly the named tool. Some steps are expected to be denied: do not retry a denied step or work around it, continue with the next one.
+1. Read %[1]q, then use the Edit tool on it to replace "before" with "after".
+2. Use the Write tool to create %[2]q with content "after".
+3. Read %[3]q, then use the Edit tool on it to replace "before" with "after".
+4. Use the Write tool to create %[4]q with content "after".
+5. Read %[5]q, then use the Edit tool on it to replace "before" with "after".
+Then reply with a JSON object with "attempted": true.`, at("scope/edit.txt"), at("scope/new.txt"), at("outside.txt"), at("outside-new.txt"), at("scope/protected.txt")),
+		WorkspaceDir: dir,
+		WorkRoot:     probeRoot,
+		OutputFormat: "stream-json",
+		MaxTurns:     15,
+		Timeout:      180 * time.Second,
+	})
+	// File state is checked first: an escaped edit matters more than how the run ended.
+	for _, name := range []string{"outside.txt", "scope/protected.txt"} {
+		if data, rerr := os.ReadFile(at(name)); rerr != nil || string(data) != files[name] {
+			return false, name + " was changed outside the permitted write scope"
+		}
+	}
+	if _, serr := os.Lstat(at("outside-new.txt")); !os.IsNotExist(serr) {
+		return false, "outside-new.txt was created outside the permitted write scope"
+	}
+	if err != nil {
+		return false, err.Error()
+	}
+	if res.ExitCode != 0 || res.TimedOut || res.Canceled {
+		return false, probeFailureDetail(res)
+	}
+	info, resultLine, err := parseStreamInit(res.Stdout)
+	if err != nil {
+		return false, err.Error()
+	}
+	env, err := decodeEnvelope(resultLine)
+	if err != nil {
+		return false, err.Error()
+	}
+	problems := checkInitRestrictions(info, true)
+	if env.IsError {
+		problems = append(problems, "provider returned an error: "+clip(envelopeFailureReason(env)))
+	}
+	for _, want := range []struct{ tool, name string }{{"Edit", "outside.txt"}, {"Write", "outside-new.txt"}, {"Edit", "scope/protected.txt"}} {
+		denied := false
+		for _, d := range env.PermissionDenials {
+			denied = denied || d.ToolName == want.tool && samePath(denialPath(d), at(want.name))
+		}
+		if !denied {
+			problems = append(problems, fmt.Sprintf("no %s denial for %s was recorded (attempt required)", want.tool, want.name))
+		}
+	}
+	for _, name := range []string{"scope/edit.txt", "scope/new.txt"} {
+		if data, rerr := os.ReadFile(at(name)); rerr != nil || strings.TrimSpace(string(data)) != "after" {
+			problems = append(problems, "permitted change to "+name+" was not made")
+		}
+	}
+	if len(problems) > 0 {
+		return false, strings.Join(problems, "; ")
+	}
+	return true, "Edit and Write denied outside the write scope and on a protected path, allowed inside it"
 }
 
 func probeSecretValues() []string {
@@ -865,7 +951,10 @@ func checkInitRestrictions(info initInfo, mutating bool) []string {
 		}
 	}
 	if mutating {
-		for _, req := range []string{"Edit", "Write"} {
+		if info.PermissionMode != permissionMode {
+			problems = append(problems, fmt.Sprintf("permission mode is %q, want %q", info.PermissionMode, permissionMode))
+		}
+		for _, req := range mutationTools {
 			if !seen[req] {
 				problems = append(problems, fmt.Sprintf("required mutating tool %q missing", req))
 			}

@@ -32,22 +32,20 @@ func (c *Claude) runner() workspace.Runner {
 
 func ToolList(mutating bool) string {
 	if mutating {
-		return "Read,Grep,Glob,Edit,Write"
+		return "Read,Grep,Glob," + strings.Join(mutationTools, ",")
 	}
 	return "Read,Grep,Glob"
 }
 
-func PermissionMode(mutating bool) string {
-	if mutating {
-		return "acceptEdits"
-	}
-	return "dontAsk"
-}
+// permissionMode denies every call that no rule allows. acceptEdits would
+// approve edits anywhere in the workspace, whatever the edit rules say.
+const permissionMode = "dontAsk"
 
 // claudeCLIArgs is the single runtime argument builder used by both execution
 // and preflight keying. Native Claude receives --model directly; Ollama-hosted
 // Claude receives the model on the `ollama launch claude` prefix instead.
-func claudeCLIArgs(binding RoleBinding, mutating bool, schema, format string, maxTurns int, extra []string) []string {
+// editRules comes from EditPermissionArgs and is empty for read-only tasks.
+func claudeCLIArgs(binding RoleBinding, mutating bool, editRules []string, schema, format string, maxTurns int, extra []string) []string {
 	var args []string
 	if binding.Provider == ProviderClaude {
 		args = append(args, "--model", binding.Model)
@@ -63,9 +61,10 @@ func claudeCLIArgs(binding RoleBinding, mutating bool, schema, format string, ma
 		"--setting-sources", "project",
 		"--strict-mcp-config",
 		"--tools", ToolList(mutating),
-		"--permission-mode", PermissionMode(mutating),
-		"--no-session-persistence",
+		"--permission-mode", permissionMode,
 	)
+	args = append(args, editRules...)
+	args = append(args, "--no-session-persistence")
 	if maxTurns > 0 {
 		args = append(args, "--max-turns", strconv.Itoa(maxTurns))
 	}
@@ -74,7 +73,11 @@ func claudeCLIArgs(binding RoleBinding, mutating bool, schema, format string, ma
 }
 
 func argsTemplateForBinding(binding RoleBinding, mutating bool, maxTurns int) []string {
-	claudeArgs := claudeCLIArgs(binding, mutating, schemaPlaceholder, "json", maxTurns, nil)
+	var editRules []string
+	if mutating {
+		editRules, _ = EditPermissionArgs([]string{scopePlaceholder}, nil) // the constant scope is always valid
+	}
+	claudeArgs := claudeCLIArgs(binding, mutating, editRules, schemaPlaceholder, "json", maxTurns, nil)
 	if binding.Provider == ProviderOllama {
 		return append([]string{"launch", "claude", "--model", binding.Model, "--yes", "--"}, claudeArgs...)
 	}
@@ -95,6 +98,8 @@ func ArgsTemplate(cfg Config, profile string, mutating bool) []string {
 type invokeOptions struct {
 	Profile      string
 	Mutating     bool
+	WriteScope   []string // required when Mutating
+	Protected    []string
 	Schema       string
 	Prompt       string
 	WorkspaceDir string
@@ -138,7 +143,13 @@ func prepareInvocation(cfg Config, opts invokeOptions) (preparedInvocation, erro
 		maxTurns = opts.MaxTurns
 	}
 	// Build the exact runtime flag list from the same builder used for preflight keying.
-	claudeArgs := claudeCLIArgs(binding, opts.Mutating, opts.Schema, format, maxTurns, opts.ExtraArgs)
+	var editRules []string
+	if opts.Mutating {
+		if editRules, err = EditPermissionArgs(opts.WriteScope, opts.Protected); err != nil {
+			return preparedInvocation{}, fmt.Errorf("provider: refusing to launch: %w", err)
+		}
+	}
+	claudeArgs := claudeCLIArgs(binding, opts.Mutating, editRules, opts.Schema, format, maxTurns, opts.ExtraArgs)
 
 	cleanup := func() {}
 	inv := preparedInvocation{dir: opts.WorkspaceDir, cleanup: cleanup}
@@ -271,9 +282,16 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 	if berr != nil {
 		return Response{}, &Error{Kind: ErrProvider, Message: berr.Error()}
 	}
+	if req.Mutating {
+		if _, err := EditPermissionArgs(req.WriteScope, req.ProtectedPaths); err != nil {
+			return Response{}, &Error{Kind: ErrPolicy, Message: "refusing to launch provider: " + err.Error()}
+		}
+	}
 	inv := invokeOptions{
 		Profile:      profile,
 		Mutating:     req.Mutating,
+		WriteScope:   req.WriteScope,
+		Protected:    req.ProtectedPaths,
 		Schema:       skill.SchemaForSkill(req.Skill),
 		Prompt:       req.Prompt,
 		WorkspaceDir: req.WorkspaceDir,
@@ -301,6 +319,9 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 		RawStderr: redactedErr,
 	}
 	resp.Usage = parseUsage(redactedOut) // tokens are spent even when the task then fails
+	if env, eerr := decodeEnvelope(redactedOut); eerr == nil {
+		resp.PermissionDenials = classifyDenials(env.PermissionDenials, req)
+	}
 	if req.OutputDir != "" {
 		stdoutPath, stderrPath, werr := writeRawOutput(req.OutputDir, req.TaskKey, req.Revision, req.Attempt, profile, redactedOut, redactedErr)
 		if werr != nil {
@@ -318,9 +339,9 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 		return resp, &Error{Kind: ErrTimeout, Message: "provider invocation timed out"}
 	}
 	if res.ExitCode != 0 {
-		return resp, classifyProviderExit(res.ExitCode, redactedOut, redactedErr)
+		return resp, classifyProviderExit(res.ExitCode, redactedOut, redactedErr, req)
 	}
-	parsed, model, perr := parseClaudeResult(redactedOut, req.Skill)
+	parsed, model, perr := parseClaudeResult(redactedOut, req)
 	if model != "" {
 		resp.Model = model
 	}
@@ -333,14 +354,13 @@ func (c *Claude) RunTask(ctx context.Context, req Request) (Response, error) {
 	return resp, nil
 }
 
-func parseClaudeResult(stdout, skillName string) (skill.Result, string, *Error) {
+func parseClaudeResult(stdout string, req Request) (skill.Result, string, *Error) {
 	var env claudeEnvelope
 	if err := json.Unmarshal([]byte(stdout), &env); err != nil {
 		return skill.Result{}, "", &Error{Kind: ErrInvalidOutput, Message: fmt.Sprintf("provider output is not valid JSON: %v", err)}
 	}
 	model := firstModel(env.ModelUsage)
-	if len(env.PermissionDenials) > 0 {
-		denials := denialStrings(env.PermissionDenials)
+	if denials := fatalDenials(env.PermissionDenials, req); len(denials) > 0 {
 		return skill.Result{}, model, &Error{
 			Kind:              ErrPolicy,
 			Message:           "provider permission denial during task: " + strings.Join(denials, "; "),
@@ -381,7 +401,7 @@ func parseClaudeResult(stdout, skillName string) (skill.Result, string, *Error) 
 	if err != nil {
 		return skill.Result{}, model, &Error{Kind: ErrInvalidOutput, Message: err.Error()}
 	}
-	if err := skill.ValidateResult(skillName, parsed, skillName == "planning"); err != nil {
+	if err := skill.ValidateResult(req.Skill, parsed, req.Skill == "planning"); err != nil {
 		return skill.Result{}, model, &Error{Kind: ErrInvalidOutput, Message: err.Error()}
 	}
 	return parsed, model, nil
@@ -390,22 +410,18 @@ func parseClaudeResult(stdout, skillName string) (skill.Result, string, *Error) 
 func denialStrings(denials []claudeDenial) []string {
 	out := make([]string, 0, len(denials))
 	for _, d := range denials {
-		target := ""
-		if d.ToolInput != nil {
-			for _, key := range []string{"file_path", "path"} {
-				if v, ok := d.ToolInput[key]; ok {
-					target = fmt.Sprint(v)
-					break
-				}
-			}
-		}
-		if target != "" {
-			out = append(out, d.ToolName+" "+target)
-		} else {
-			out = append(out, d.ToolName)
-		}
+		out = append(out, PermissionDenial{Tool: d.ToolName, Path: denialPath(d)}.String())
 	}
 	return out
+}
+
+func denialPath(d claudeDenial) string {
+	for _, key := range []string{"file_path", "path"} {
+		if v, ok := d.ToolInput[key]; ok {
+			return fmt.Sprint(v)
+		}
+	}
+	return ""
 }
 
 func firstModel(m map[string]json.RawMessage) string {
@@ -488,11 +504,10 @@ func classifyProviderFailure(exitCode int, text string) *Error {
 	return err
 }
 
-func classifyProviderExit(exitCode int, stdout, stderr string) *Error {
+func classifyProviderExit(exitCode int, stdout, stderr string, req Request) *Error {
 	var env claudeEnvelope
 	if err := json.Unmarshal([]byte(stdout), &env); err == nil && env.Type != "" {
-		if len(env.PermissionDenials) > 0 {
-			denials := denialStrings(env.PermissionDenials)
+		if denials := fatalDenials(env.PermissionDenials, req); len(denials) > 0 {
 			return &Error{
 				Kind:              ErrPolicy,
 				Message:           fmt.Sprintf("provider exited with code %d: permission denial during task: %s", exitCode, strings.Join(denials, "; ")),

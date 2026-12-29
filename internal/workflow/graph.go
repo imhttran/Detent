@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/imhttran/Detent/internal/config"
+	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/skill"
 	"github.com/imhttran/Detent/internal/state"
 	"github.com/imhttran/Detent/internal/workspace"
@@ -149,6 +150,9 @@ func ValidatePlan(specs []state.TaskSpec, policy workspace.Policy, constraints [
 				if !workspace.ScopeAuthorized(entry, policy.AuthorizedWriteScopes) {
 					return fmt.Errorf("plan: task %q write scope %q is outside authorized write scopes", s.Key, entry)
 				}
+			}
+			if _, err := provider.EditPermissionArgs(s.WriteScope, policy.ProtectedPaths()); err != nil {
+				return fmt.Errorf("plan: task %q: %w", s.Key, err)
 			}
 		} else if len(s.WriteScope) > 0 {
 			return fmt.Errorf("plan: read-only task %q must not declare a write_scope", s.Key)

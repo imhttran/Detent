@@ -539,7 +539,7 @@ func TestArgsTemplateAndStreamParsing(t *testing.T) {
 		t.Fatalf("read-only primary args expose mutating tools: %s", primary)
 	}
 	mutating := strings.Join(ArgsTemplate(cfg, ProfilePrimary, true), " ")
-	if !strings.Contains(mutating, "--tools Read,Grep,Glob,Edit,Write") || !strings.Contains(mutating, "--permission-mode acceptEdits") {
+	if !strings.Contains(mutating, "--tools Read,Grep,Glob,Edit,Write") || !strings.Contains(mutating, "--permission-mode dontAsk --allowedTools Edit(/<SCOPE>/**) --disallowedTools ") {
 		t.Fatalf("mutating args wrong: %s", mutating)
 	}
 	fallback := strings.Join(ArgsTemplate(cfg, ProfileFallback, false), " ")
