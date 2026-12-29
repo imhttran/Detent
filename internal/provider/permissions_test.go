@@ -36,8 +36,8 @@ func TestEditPermissionArgs(t *testing.T) {
 			deny:  []string{"Edit(/libs/c/README.md/*)", "Edit(/services/a/src/gen)", "Edit(/pom.xml)", "Edit(**/.gitattributes)"}},
 		{name: "file covered by directory", scope: []string{"docs/", "docs/a"}, allow: []string{"Edit(/docs/**)"}, denyMustNotHave: "Edit(/docs/a/*)"},
 		{name: "file with nested scope", scope: []string{"docs", "docs/a.md"}, allow: []string{"Edit(/docs)", "Edit(/docs/a.md)"}, denyMustNotHave: "Edit(/docs/*)"},
-		{name: "pattern characters are literal", scope: []string{"app/(g)/[id]/", "a*b", "!x/", "#y z/"},
-			allow: []string{`Edit(/app/\(g\)/\[id\]/**)`, `Edit(/a\*b)`, "Edit(/!x/**)", "Edit(/#y z/**)"}},
+		{name: "pattern characters are literal", scope: []string{"app/(g)/[id]/", "a*b", "!x/", "#y z/", "w, v (x86)/"},
+			allow: []string{`Edit(/app/\(g\)/\[id\]/**)`, `Edit(/a\*b)`, "Edit(/!x/**)", "Edit(/#y z/**)", `Edit(/w, v \(x86\)/**)`}},
 		{name: "unenforceable protected path elsewhere", scope: []string{"src/"}, protected: []string{"odd?/x"}, allow: []string{"Edit(/src/**)"}},
 	}
 	for _, tc := range cases {
@@ -72,6 +72,10 @@ func TestEditPermissionArgs(t *testing.T) {
 		{[]string{"a?b/"}, nil},
 		{[]string{"a\nb/"}, nil},
 		{[]string{"a /b"}, nil},
+		{[]string{"x(y),Edit,z/"}, nil},
+		{[]string{"a(b) Edit c/"}, nil},
+		{[]string{"a)/b c.txt"}, nil},
+		{[]string{"src/"}, []string{"src/x(y), z"}},
 		{[]string{"a\xff/"}, nil},
 		{[]string{"src/"}, []string{"SRC/what?.txt"}},
 	} {

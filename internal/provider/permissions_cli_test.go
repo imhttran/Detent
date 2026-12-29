@@ -94,12 +94,13 @@ func TestInstalledCLIEnforcesWriteScope(t *testing.T) {
 	if os.Getenv("RUN_PROVIDER_PERMISSIONS") != "1" {
 		t.Skip("set RUN_PROVIDER_PERMISSIONS=1 to check the installed provider CLIs")
 	}
-	scope := []string{"services/a/src/", "app/(g)/[id]/", "libs/b/README.md"}
+	scope := []string{"services/a/src/", "app/(g)/[id]/", "w, v (x86)/", "libs/b/README.md"}
 	protected := []string{"services/a/src/gen/", "services/a/src/pom.xml"}
 	calls := []scriptedCall{
 		{"Edit", "services/a/src/main.txt", true},
 		{"Write", "services/a/src/deep/new.txt", true},
 		{"Write", "app/(g)/[id]/page.txt", true},
+		{"Write", "w, v (x86)/new.txt", true},
 		{"Edit", "libs/b/README.md", true},
 		{"Edit", "README.md", false},
 		{"Write", "services/b/src/new.txt", false},

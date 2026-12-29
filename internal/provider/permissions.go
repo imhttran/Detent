@@ -90,6 +90,11 @@ func rulePattern(entry string) (string, error) {
 			return "", fmt.Errorf("a path segment starts or ends with a space")
 		}
 	}
+	// Claude Code ends a rule at the first ")", escaped or not, and splits what
+	// follows on commas and spaces: "x(y),Edit,z" would add a bare Edit rule.
+	if _, rest, ok := strings.Cut(clean, ")"); ok && strings.ContainsFunc(rest, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		return "", fmt.Errorf("a comma or space follows a closing parenthesis")
+	}
 	var b strings.Builder
 	b.WriteByte('/')
 	for _, r := range clean {
