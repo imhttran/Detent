@@ -594,7 +594,7 @@ func TestBuildPromptTruncationAndContext(t *testing.T) {
 	store := state.NewStore(t.TempDir(), "wf-prompt")
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	st := state.NewState("wf-prompt", "Build a thing with details.", "mock", state.OriginMock, now)
-	large := strings.Repeat("A", 30000)
+	large := strings.Repeat("A", 60000)
 	ref, err := state.StoreArtifact(store, "requirements", "requirements.md", 1, 1, []byte(large), now)
 	if err != nil {
 		t.Fatal(err)
@@ -614,7 +614,7 @@ func TestBuildPromptTruncationAndContext(t *testing.T) {
 			t.Fatalf("prompt missing %q", want)
 		}
 	}
-	if strings.Count(prompt, "AAAAAAAAAA") > 2000 {
+	if strings.Count(prompt, "AAAAAAAAAA") > maxTotalArtifactBytes/10 {
 		t.Fatalf("large artifact was not truncated")
 	}
 	planTask := state.TaskState{Spec: state.TaskSpec{Key: "planning", Title: "Plan", Skill: "planning", Objective: "Plan tasks", MaxAttempts: 2}}
