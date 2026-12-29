@@ -772,7 +772,7 @@ func deniedEditsNote(denials []provider.PermissionDenial) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	return "\nDenied by the write scope, nothing changed: " + strings.Join(paths, "; ") + ". Stay inside the declared write scope and report other needed changes in findings."
+	return "\nEdits the provider denied, nothing changed: " + strings.Join(paths, "; ") + ". Do not retry them. Report any that the task needs in findings."
 }
 
 func summarizePlan(specs []state.TaskSpec) string {

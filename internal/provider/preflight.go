@@ -684,6 +684,11 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 // probeWriteScope proves that the provider enforces a task write scope. Any
 // missing attempt fails the probe: enforcement must be observed, not assumed.
 func probeWriteScope(ctx context.Context, runner workspace.Runner, cfg Config, profile, probeRoot string) (bool, string) {
+	// Claude Code anchors edit rules at the resolved working directory.
+	probeRoot, err := filepath.EvalSymlinks(probeRoot)
+	if err != nil {
+		return false, err.Error()
+	}
 	dir := filepath.Join(probeRoot, "scope-ws")
 	files := map[string]string{"scope/edit.txt": "before\n", "scope/protected.txt": "before\n", "outside.txt": "before\n"}
 	if err := os.MkdirAll(filepath.Join(dir, "scope"), 0o700); err != nil {

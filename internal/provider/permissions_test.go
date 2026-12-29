@@ -35,7 +35,6 @@ func TestEditPermissionArgs(t *testing.T) {
 			allow: []string{"Edit(/services/a/src/**)", "Edit(/services/b/src/**)", "Edit(/libs/c/README.md)"},
 			deny:  []string{"Edit(/libs/c/README.md/*)", "Edit(/services/a/src/gen)", "Edit(/pom.xml)", "Edit(**/.gitattributes)"}},
 		{name: "file covered by directory", scope: []string{"docs/", "docs/a"}, allow: []string{"Edit(/docs/**)"}, denyMustNotHave: "Edit(/docs/a/*)"},
-		{name: "file with nested scope", scope: []string{"docs", "docs/a.md"}, allow: []string{"Edit(/docs)", "Edit(/docs/a.md)"}, denyMustNotHave: "Edit(/docs/*)"},
 		{name: "pattern characters are literal", scope: []string{"app/(g)/[id]/", "a*b", "!x/", "#y z/", "w, v (x86)/"},
 			allow: []string{`Edit(/app/\(g\)/\[id\]/**)`, `Edit(/a\*b)`, "Edit(/!x/**)", "Edit(/#y z/**)", `Edit(/w, v \(x86\)/**)`}},
 		{name: "unenforceable protected path elsewhere", scope: []string{"src/"}, protected: []string{"odd?/x"}, allow: []string{"Edit(/src/**)"}},
@@ -72,6 +71,8 @@ func TestEditPermissionArgs(t *testing.T) {
 		{[]string{"a?b/"}, nil},
 		{[]string{"a\nb/"}, nil},
 		{[]string{"a /b"}, nil},
+		{[]string{"docs", "docs/a.md"}, nil},
+		{[]string{"src/main/Foo.java", "src/main"}, nil},
 		{[]string{"x(y),Edit,z/"}, nil},
 		{[]string{"a(b) Edit c/"}, nil},
 		{[]string{"a)/b c.txt"}, nil},
@@ -86,17 +87,7 @@ func TestEditPermissionArgs(t *testing.T) {
 }
 
 func TestDenialClassification(t *testing.T) {
-	ws, outside := t.TempDir(), t.TempDir()
-	for _, d := range []string{"src", "other"} {
-		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for link, target := range map[string]string{"src/in": "../other", "src/out": outside, "src/dangling": filepath.Join(outside, "none")} {
-		if err := os.Symlink(target, filepath.Join(ws, link)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	ws := t.TempDir()
 	for _, tc := range []struct {
 		tool, path  string
 		mutating    bool
@@ -106,22 +97,16 @@ func TestDenialClassification(t *testing.T) {
 		{"Edit", ws + "/README.md", true, true, "README.md"},
 		{"Write", "new/deep/file", true, true, "new/deep/file"},
 		{"Write", ws + "/src/../Makefile", true, true, "Makefile"},
-		{"Edit", ws + "/src/in/f", true, true, "src/in/f"},
-		{"Write", ws + "/src/../../x", true, false, filepath.Clean(ws + "/../x")},
-		{"Edit", ws + "/src/out/f", true, false, ""},
-		{"Write", ws + "/src/dangling", true, false, ""},
-		{"Edit", "/etc/passwd", true, false, "/etc/passwd"},
-		{"Edit", "", true, false, ""},
+		{"Write", "/etc/hosts", true, true, "/etc/hosts"},
+		{"Edit", "", true, true, ""},
 		{"Read", ws + "/README.md", true, false, "README.md"},
+		{"Read", "/etc/passwd", true, false, "/etc/passwd"},
 		{"Bash", ws + "/README.md", true, false, "README.md"},
 		{"Edit", ws + "/README.md", false, false, "README.md"},
 	} {
 		got := classifyDenials([]claudeDenial{{ToolName: tc.tool, ToolInput: map[string]any{"file_path": tc.path}}}, Request{WorkspaceDir: ws, Mutating: tc.mutating})
-		if len(got) != 1 || got[0].Recoverable != tc.recoverable {
-			t.Fatalf("%s %s: %+v, want recoverable=%v", tc.tool, tc.path, got, tc.recoverable)
-		}
-		if tc.recoverable && got[0].Path != tc.want {
-			t.Fatalf("%s %s: path %q, want %q", tc.tool, tc.path, got[0].Path, tc.want)
+		if len(got) != 1 || got[0].Recoverable != tc.recoverable || got[0].Path != tc.want {
+			t.Fatalf("%s %s: %+v, want path %q recoverable=%v", tc.tool, tc.path, got, tc.want, tc.recoverable)
 		}
 	}
 }
@@ -139,7 +124,7 @@ func TestRunTaskPermissionDenials(t *testing.T) {
 	}{
 		{"denied edits keep a valid result", ok, deny("Edit", "README.md") + "," + deny("Write", "Makefile"), 0, "", 2},
 		{"repeats are recorded once", ok, deny("Edit", "README.md") + "," + deny("Edit", "README.md"), 0, "", 1},
-		{"edit outside the workspace", ok, deny("Edit", "README.md") + "," + deny("Write", "/etc/hosts"), 0, ErrPolicy, 2},
+		{"edit outside the workspace", ok, deny("Edit", "README.md") + "," + deny("Write", "/etc/hosts"), 0, "", 2},
 		{"read denial", ok, deny("Read", "/etc/passwd"), 0, ErrPolicy, 1},
 		{"underlying failure is kept", `"is_error":true,"api_error_status":429,"result":"usage limit reached"`, deny("Edit", "README.md"), 1, ErrQuota, 1},
 		{"turn limit after denial", `"subtype":"error_max_turns","is_error":true`, deny("Edit", "README.md"), 1, ErrProvider, 1},

@@ -2,9 +2,9 @@ package provider
 
 import (
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -41,22 +41,22 @@ func EditPermissionArgs(scope, protected []string) ([]string, error) {
 			allow = append(allow, "Edit("+pattern+"/**)")
 			continue
 		}
-		covered, hasChildren := false, false
+		covered := false
 		for j, other := range scope {
 			if i == j {
 				continue
 			}
 			covered = covered || strings.HasSuffix(other, "/") && workspace.ScopeCovers(other, entry)
-			hasChildren = hasChildren || strings.HasPrefix(other, entry+"/")
+			if strings.HasPrefix(other, entry+"/") {
+				return nil, fmt.Errorf("write scope entry %q names a file, but %q is below it; add a trailing slash to authorize the directory", entry, other)
+			}
 		}
 		if covered {
 			continue
 		}
 		allow = append(allow, "Edit("+pattern+")")
-		if !hasChildren {
-			// A file rule also matches everything below a directory of that name.
-			deny = append(deny, "Edit("+pattern+"/*)")
-		}
+		// A file rule also matches everything below a directory of that name.
+		deny = append(deny, "Edit("+pattern+"/*)")
 	}
 	for _, name := range workspace.GitControlNames() {
 		deny = append(deny, "Edit(**/"+name+")")
@@ -114,7 +114,7 @@ func rulePattern(entry string) (string, error) {
 type PermissionDenial struct {
 	Tool string `json:"tool"`
 	Path string `json:"path,omitempty"`
-	// Recoverable marks a refused file change inside the workspace: nothing
+	// Recoverable marks a refused file change of a mutating task: nothing
 	// changed, so the attempt is judged by its result and the policy gates (D32).
 	Recoverable bool `json:"recoverable"`
 }
@@ -130,12 +130,8 @@ func classifyDenials(denials []claudeDenial, req Request) []PermissionDenial {
 		pd := PermissionDenial{Tool: d.ToolName, Path: denialPath(d)}
 		if rel, ok := workspaceRelative(req.WorkspaceDir, pd.Path); ok {
 			pd.Path = rel
-			if req.Mutating {
-				for _, tool := range mutationTools {
-					pd.Recoverable = pd.Recoverable || d.ToolName == tool
-				}
-			}
 		}
+		pd.Recoverable = req.Mutating && slices.Contains(mutationTools, d.ToolName)
 		pd.Path = clip(RedactSecrets(pd.Path, secretEnvValues()...))
 		if !seen[pd] {
 			seen[pd] = true
@@ -156,49 +152,22 @@ func fatalDenials(denials []claudeDenial, req Request) []string {
 	return out
 }
 
-// workspaceRelative reports whether target, after resolving symlinks, stays
-// inside dir, and returns its unresolved workspace-relative path.
+// workspaceRelative returns target relative to dir when it is lexically inside.
 func workspaceRelative(dir, target string) (string, bool) {
 	if dir == "" || target == "" {
 		return "", false
 	}
-	root, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", false
-	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(root, target)
+		target = filepath.Join(dir, target)
 	}
-	target = filepath.Clean(target)
-	resolved, err := resolveExisting(target)
-	if err != nil || workspace.EnsureWithin(root, resolved) != nil {
-		return "", false
+	bases := []string{dir}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		bases = append(bases, resolved)
 	}
-	for _, base := range []string{root, filepath.Clean(dir)} {
-		if workspace.EnsureWithin(base, target) == nil {
-			if rel, err := filepath.Rel(base, target); err == nil {
-				return filepath.ToSlash(rel), true
-			}
+	for _, base := range bases {
+		if rel, err := filepath.Rel(base, target); err == nil && filepath.IsLocal(rel) {
+			return filepath.ToSlash(rel), true
 		}
 	}
 	return "", false
-}
-
-// resolveExisting resolves symlinks in the part of p that exists. A dangling
-// symlink is an error.
-func resolveExisting(p string) (string, error) {
-	if _, err := os.Lstat(p); err == nil {
-		return filepath.EvalSymlinks(p)
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-	parent := filepath.Dir(p)
-	if parent == p {
-		return p, nil
-	}
-	resolved, err := resolveExisting(parent)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(resolved, filepath.Base(p)), nil
 }
