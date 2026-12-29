@@ -45,6 +45,9 @@ const permissionMode = "dontAsk"
 // and preflight keying. Native Claude receives --model directly; Ollama-hosted
 // Claude receives the model on the `ollama launch claude` prefix instead.
 // editRules comes from EditPermissionArgs and is empty for read-only tasks.
+// --safe-mode stops Claude Code from loading CLAUDE.md and rule files, which it
+// otherwise collects from every directory above the workspace, including the
+// operator's private ones (D34).
 func claudeCLIArgs(binding RoleBinding, mutating bool, editRules []string, schema, format string, maxTurns int, extra []string) []string {
 	var args []string
 	if binding.Provider == ProviderClaude {
@@ -58,6 +61,7 @@ func claudeCLIArgs(binding RoleBinding, mutating bool, editRules []string, schem
 		args = append(args, "--json-schema", schema)
 	}
 	args = append(args,
+		"--safe-mode",
 		"--setting-sources", "project",
 		"--strict-mcp-config",
 		"--tools", ToolList(mutating),
