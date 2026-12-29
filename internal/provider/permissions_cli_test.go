@@ -159,6 +159,7 @@ func TestInstalledCLIEnforcesWriteScope(t *testing.T) {
 				env = append(env, "OLLAMA_HOST="+srv.URL)
 			}
 			cfg := testConfig(t, "claude")
+			cfg.LaunchPATH = "" // the installed Claude Code, not the unit-test stub
 			cfg.PrimaryProvider = name
 			cfg.PrimaryModel = "test-model"
 			res, _, err := InvokeRaw(context.Background(), envRunner{env}, cfg, invokeOptions{
