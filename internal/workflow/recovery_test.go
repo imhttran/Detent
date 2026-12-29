@@ -1,11 +1,16 @@
 package workflow
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/imhttran/Detent/internal/provider"
 	"github.com/imhttran/Detent/internal/state"
+	"github.com/imhttran/Detent/internal/workspace"
 )
 
 func TestRecoveryBlockerDoesNotChangeState(t *testing.T) {
@@ -88,5 +93,50 @@ func TestRecoveryBlockerDoesNotChangeState(t *testing.T) {
 				t.Fatalf("RecoveryBlocker changed state:\nbefore: %+v\nafter:  %+v", before, *tc.st)
 			}
 		})
+	}
+}
+
+func TestFailedWorkflowResumePrerequisiteFailureKeepsRecoveryEligible(t *testing.T) {
+	t.Parallel()
+	repo := setupRepo(t)
+	varRoot := t.TempDir()
+	plan := standardPlan(2, 2)
+	std := standardHandler(plan)
+	var releaseCalls int32
+	prov := &scriptedProvider{fn: func(ctx context.Context, req provider.Request) (provider.Response, error) {
+		if req.TaskKey == "release" && atomic.AddInt32(&releaseCalls, 1) == 1 {
+			return provider.Response{}, &provider.Error{Kind: provider.ErrPolicy, Message: "provider permission denial during task: Grep /Users/example/var"}
+		}
+		return std(ctx, req)
+	}}
+	prompter := &fakePrompter{interactive: true}
+	eng := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, prompter, false)
+	st, err := eng.Run(context.Background(), mockRunOptions(varRoot))
+	if err == nil || st.Status != state.StatusFailed {
+		t.Fatalf("expected failed workflow, err=%v status=%s", err, st.Status)
+	}
+	resumed := newTestEngine(t, repo, varRoot, prov, &fakeVerifier{}, prompter, false)
+	resumed.VerifierFor = func(*workspace.Workspace) (Verifier, error) {
+		return nil, errors.New("verification configuration invalid")
+	}
+	st2, err := resumed.Resume(context.Background(), st.ID)
+	if err == nil {
+		t.Fatalf("expected resume verifier creation failure")
+	}
+	if st2 == nil || st2.Status != state.StatusFailed {
+		t.Fatalf("resumed status = %v, want failed", st2)
+	}
+	if rel := st2.Task("release"); rel == nil || rel.Status != state.TaskFailed || rel.Attempts != 1 {
+		t.Fatalf("release after failed resume = %+v, want failed with 1 attempt", rel)
+	}
+	if blocker := RecoveryBlocker(st2); blocker != nil {
+		t.Fatalf("failed workflow should remain recovery-eligible: %v", blocker)
+	}
+	loaded, err := state.NewStore(varRoot, st.ID).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel := loaded.Task("release"); rel == nil || rel.Status != state.TaskFailed || rel.Attempts != 1 {
+		t.Fatalf("persisted release after failed resume = %+v, want failed with 1 attempt", rel)
 	}
 }

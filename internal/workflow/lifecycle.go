@@ -610,7 +610,7 @@ func RecoveryBlocker(st *state.State) error {
 
 func recoverableFailedTasks(st *state.State) ([]*state.TaskState, error) {
 	if st.Pending != nil {
-		return nil, fmt.Errorf("workflow %s has a pending checkpoint; cannot reopen failed state", st.ID)
+		return nil, fmt.Errorf("workflow %s has a pending checkpoint; cannot reopen failed state; start a new workflow", st.ID)
 	}
 	var failed []*state.TaskState
 	for i := range st.Tasks {
@@ -712,9 +712,7 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 	recoveryMode := ""
 	var reopenedTasks []*state.TaskState
 	if st.Status == state.StatusFailed {
-		var rerr error
-		reopenedTasks, rerr = reopenFailedTasks(st)
-		if rerr != nil {
+		if rerr := RecoveryBlocker(st); rerr != nil {
 			return st, rerr
 		}
 		recoveryMode = "failed_task_retry"
@@ -773,6 +771,13 @@ func (e *Engine) Resume(ctx context.Context, id string) (*state.State, error) {
 		return s.st, s.failInfrastructurePreflight("create verifier: " + err.Error())
 	}
 	s.verifier = verifier
+	if recoveryMode != "" {
+		var rerr error
+		reopenedTasks, rerr = reopenFailedTasks(st)
+		if rerr != nil {
+			return s.st, rerr
+		}
+	}
 	for _, t := range reopenedTasks {
 		s.startRecovery(t, "resume", "failed_task_retry")
 	}
