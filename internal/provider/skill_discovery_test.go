@@ -75,6 +75,7 @@ func TestClaudeAndOllamaDiscoveryDoNotModifyGlobalConfig(t *testing.T) {
 		FallbackEnabled:  false,
 		ClaudeBin:        stub,
 		OllamaBin:        stub,
+		LaunchPATH:       filepath.Dir(stub),
 		Timeout:          time.Second,
 		MaxTurns:         3,
 	}

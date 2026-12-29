@@ -744,6 +744,11 @@ func TestRealProviderRunRequiresReviewerPreflight(t *testing.T) {
 	eng := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false, provider.ProviderOllama, "inkling-2-small:cloud")
 	eng.Config.ClaudeBin = "/bin/echo"
 	eng.Config.OllamaBin = "/bin/echo"
+	launch := t.TempDir()
+	if err := os.WriteFile(filepath.Join(launch, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eng.Config.LaunchPATH = launch
 	eng.Runner = staticVersionRunner{stdout: "1.0.0\n"}
 	ctx := context.Background()
 	cfg := eng.config()
@@ -780,6 +785,7 @@ func TestRealProviderRunRequiresReviewerPreflight(t *testing.T) {
 	stale := newReviewerEngine(t, repo, varRoot, prov, &fakeVerifier{}, &fakePrompter{interactive: true}, false, provider.ProviderOllama, "stale-reviewer-model")
 	stale.Config.ClaudeBin = "/bin/echo"
 	stale.Config.OllamaBin = "/bin/echo"
+	stale.Config.LaunchPATH = launch
 	stale.Runner = staticVersionRunner{stdout: "1.0.0\n"}
 	st, err = stale.Run(ctx, RunOptions{Request: "Build the requested feature.", Provider: provider.ProviderClaude})
 	if err == nil || st != nil || !strings.Contains(err.Error(), "reviewer record") {
