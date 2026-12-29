@@ -600,10 +600,15 @@ func (s *session) warmAndBaseline(ctx context.Context) error {
 	return s.save()
 }
 
-// reopenFailedTasks permits governed recovery of a failed workflow only when
-// every failed task still has an unconsumed attempt within its existing budget.
-// Attempt counts, approvals, artifacts, checkpoints, and history are unchanged.
-func reopenFailedTasks(st *state.State) ([]*state.TaskState, error) {
+// RecoveryBlocker reports why a failed workflow cannot be reopened for
+// recovery, or nil when every failed task still has an unconsumed attempt
+// within its existing budget. It does not change state.
+func RecoveryBlocker(st *state.State) error {
+	_, err := recoverableFailedTasks(st)
+	return err
+}
+
+func recoverableFailedTasks(st *state.State) ([]*state.TaskState, error) {
 	if st.Pending != nil {
 		return nil, fmt.Errorf("workflow %s has a pending checkpoint; cannot reopen failed state", st.ID)
 	}
@@ -623,6 +628,17 @@ func reopenFailedTasks(st *state.State) ([]*state.TaskState, error) {
 		if t.Attempts >= t.Spec.MaxAttempts {
 			return nil, fmt.Errorf("workflow %s cannot resume: task %s exhausted its attempt budget (%d/%d); start a new workflow", st.ID, t.Spec.Key, t.Attempts, t.Spec.MaxAttempts)
 		}
+	}
+	return failed, nil
+}
+
+// reopenFailedTasks permits governed recovery of a failed workflow only when
+// RecoveryBlocker finds no blocker. Attempt counts, approvals, artifacts,
+// checkpoints, and history are unchanged.
+func reopenFailedTasks(st *state.State) ([]*state.TaskState, error) {
+	failed, err := recoverableFailedTasks(st)
+	if err != nil {
+		return nil, err
 	}
 	for _, t := range failed {
 		if t.LastError != "" {
