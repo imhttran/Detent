@@ -14,7 +14,7 @@ var timelineDetailKeys = []string{
 	"revision", "from_revision", "to_revision", "review_independent", "cooldown_until", "cooldown_wait_ms",
 	"issue", "issue_publish", "repository", "issue_number", "issue_url", "publish", "update_key", "comment_url",
 	"pull_request_number", "pull_request_url", "head_branch", "base_branch", "head_sha", "base_sha",
-	"bytes", "truncated", "omitted_artifacts",
+	"bytes", "truncated", "omitted_artifacts", "denied",
 	"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
 	"usage_source", "cost_usd", "cost_kind", "pricing_model",
 }

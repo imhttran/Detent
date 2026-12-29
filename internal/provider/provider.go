@@ -17,6 +17,9 @@ type Request struct {
 	Revision     int
 	Mutating     bool
 	Profile      string
+	// WriteScope and ProtectedPaths bound the file changes of a mutating task.
+	WriteScope     []string
+	ProtectedPaths []string
 }
 
 type Response struct {
@@ -31,6 +34,8 @@ type Response struct {
 	StderrPath string
 	// Usage is what the provider reported, if anything; nil means unavailable.
 	Usage *Usage
+	// PermissionDenials lists refused tool calls, also when the task succeeds.
+	PermissionDenials []PermissionDenial
 }
 
 type TaskProvider interface {

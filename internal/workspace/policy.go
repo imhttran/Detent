@@ -115,13 +115,18 @@ func samePath(a, b string) bool {
 	return strings.EqualFold(asciiFolds.Replace(a), asciiFolds.Replace(b))
 }
 
+// GitControlNames lists the file names that are protected at any depth.
+func GitControlNames() []string {
+	return []string{".git", ".gitignore", ".gitattributes"}
+}
+
 // IsProtectedPath matches each protected entry and everything below it,
 // ignoring case (macOS filesystems are case-insensitive). Git control files are
 // protected at any depth.
 func (p Policy) IsProtectedPath(entry string) bool {
 	segments := strings.Split(path.Clean(strings.TrimPrefix(entry, "./")), "/")
 	for _, segment := range segments {
-		for _, control := range []string{".git", ".gitignore", ".gitattributes"} {
+		for _, control := range GitControlNames() {
 			if samePath(segment, control) {
 				return true
 			}

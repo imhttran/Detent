@@ -195,6 +195,12 @@ func (s *session) processAttemptResult(ctx context.Context, task *state.TaskStat
 	if info.model != "" {
 		task.Model = info.model
 	}
+	if len(res.denials) > 0 {
+		info.denials = res.denials
+		s.emit(state.ActorEngine, task.Spec.Key, info.attempt, state.EventPolicy, "permission_denied", info.origin, map[string]any{
+			"denied": len(res.denials), "denials": res.denials,
+		})
+	}
 	if res.fatalErr != nil {
 		return s.failUnrecoverable(task, info, res.fatalErr.Error(), "fatal", map[string]any{
 			"error": res.fatalErr.Error(), "provider": info.provider, "model": info.model,
@@ -661,6 +667,9 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 	if len(feedback) > 2000 {
 		feedback = feedback[len(feedback)-2000:]
 	}
+	if kind != provider.ErrPolicy {
+		feedback += deniedEditsNote(info.denials)
+	}
 	task.LastError = feedback
 	task.Feedback = append(task.Feedback, feedback)
 	if len(task.Feedback) > 6 {
@@ -750,6 +759,20 @@ func (s *session) handleFailure(ctx context.Context, task *state.TaskState, info
 	task.Status = state.TaskPending
 	task.LastError = ""
 	return s.save()
+}
+
+// deniedEditsNote tells a retry which edits the provider refused.
+func deniedEditsNote(denials []provider.PermissionDenial) string {
+	var paths []string
+	for _, d := range denials {
+		if d.Recoverable && len(paths) < 5 {
+			paths = append(paths, d.String())
+		}
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	return "\nEdits the provider denied, nothing changed: " + strings.Join(paths, "; ") + ". Do not retry them. Report any that the task needs in findings."
 }
 
 func summarizePlan(specs []state.TaskSpec) string {

@@ -94,7 +94,7 @@ func BuildPrompt(o PromptOptions) (string, error) {
 		if len(protected) == 0 {
 			protected = workspace.DefaultProtectedPaths()
 		}
-		write("\nDo not modify any other path. Protected paths (%s) are forbidden. Do not commit, push, tag, or bypass hooks. Do not create or read credentials.\n\n", strings.Join(protected, ", "))
+		write("\nDo not modify any other path. The provider denies edits elsewhere: do not retry or work around a denied edit; report a needed out-of-scope change in `findings`. Protected paths (%s) are forbidden. Do not commit, push, tag, or bypass hooks. Do not create or read credentials.\n\n", strings.Join(protected, ", "))
 	} else {
 		write("## Execution boundary\n\nRead-only task. Do not create, edit, or delete any file. Do not commit, push, or tag.\n\n")
 	}

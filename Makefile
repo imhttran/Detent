@@ -9,7 +9,7 @@ MACOS_SANDBOX ?= /usr/bin/sandbox-exec
 GO_FILES = $(shell find . -name '*.go' -type f -not -path './bin/*' -not -path './var/*' -not -path './examples/*')
 GO_LINT = test -z "$$(gofmt -l $(GO_FILES))" && $(GO) vet ./...
 
-.PHONY: dist verify-stacks help build run format lint test race coverage race-coverage verify verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
+.PHONY: dist verify-stacks help build run format lint test race coverage race-coverage verify verify-permissions verify-linux verify-macos verify-build clean install-hooks install-skills verify-skills test-scripts setup preflight smoke
 
 help: ## Display available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -112,6 +112,9 @@ preflight: ## Build and run fail-closed provider/sandbox preflight (requires pro
 
 verify-stacks: ## Run opt-in sandbox verification of the Go/Java/Rust/Python target examples (needs local toolchains)
 	RUN_STACK_VERIFY=1 $(GO) test -count=1 -v ./internal/config -run '^TestStackExamplesInSandbox$$'
+
+verify-permissions: ## Run opt-in write-scope enforcement checks against the installed Claude Code and Ollama CLIs (scripted local endpoint, no quota)
+	RUN_PROVIDER_PERMISSIONS=1 $(GO) test -count=1 -v ./internal/provider -run '^TestInstalledCLIEnforcesWriteScope$$'
 
 smoke: ## Run opt-in read-only real-provider smoke tests (consumes provider quota)
 	RUN_PROVIDER_SMOKE=1 $(GO) test ./internal/provider -run TestProviderSmokeReadOnly -v

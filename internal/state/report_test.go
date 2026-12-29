@@ -45,7 +45,7 @@ func TestBuildReport(t *testing.T) {
 		ev[1].Detail = map[string]any{"provider": "p-SECRET", "model": "m-SECRET"}
 		ev = append(ev, Event{Seq: 20, Time: ev[0].Time, Type: EventUsage, Task: "impl", Attempt: 1, Detail: map[string]any{
 			"provider": "p-SECRET", "model": "m-SECRET\u202e", "input_tokens": float64(5), "cost_kind": "unavailable",
-		}})
+		}}, Event{Seq: 21, Time: ev[0].Time, Type: EventPolicy, Task: "impl", Attempt: 1, Outcome: "permission_denied", Detail: map[string]any{"denied": float64(1)}})
 		rep := BuildReport(st, ev, redact)
 		data, _ := json.Marshal(rep)
 		md := RenderMarkdown(rep)
@@ -60,7 +60,7 @@ func TestBuildReport(t *testing.T) {
 		if rep.Outcome.Status != string(status) || rep.Outcome.TasksCompleted != 2 || rep.Outcome.TasksFailed != 1 || rep.Outcome.TasksOther != 0 {
 			t.Fatalf("%s outcome = %+v", status, rep.Outcome)
 		}
-		if rep.Verification != (ReportVerification{Passed: 1, Failed: 1, PolicyViolations: 1}) {
+		if rep.Verification != (ReportVerification{Passed: 1, Failed: 1, PolicyViolations: 1, AttemptsWithDenials: 1}) {
 			t.Fatalf("verification = %+v", rep.Verification)
 		}
 		if len(rep.Tasks[1].Artifacts) != 1 || rep.Tasks[1].Artifacts[0].Digest != "sha256:abc" || rep.Tasks[1].DependsOn[0] != "requirements" {
