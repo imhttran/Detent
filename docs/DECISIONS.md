@@ -37,6 +37,7 @@ Architectural and policy decisions for Detent. Requirements and architecture are
 | D31 | Reproducible release archives and checksum-verified install                              | Accepted (implemented)                                       |
 | D32 | Provider-enforced task write scopes and recoverable edit denials                          | Accepted (implemented)                                       |
 | D33 | Ordered reviewer model list and deterministic cycling                                    | Accepted (implemented)                                       |
+| D34 | Provider runs load no instruction files automatically                                    | Accepted (implemented)                                       |
 
 ## D1: Single Go standard-library CLI
 
@@ -285,3 +286,10 @@ Architectural and policy decisions for Detent. Requirements and architecture are
     - **Compatibility and boundaries:** Existing single-model configuration and persisted workflows remain valid; an old single `reviewer_model` is treated as a one-entry list and resumes with index 0. Review fallback prohibitions, authorization boundaries, D32 write-scope enforcement, approvals, verification, and retry budgets are unchanged.
 - **Rationale:** One provider with an explicit ordered list, persisted round-robin position, and per-model preflight gives deterministic reviewer diversity without adding provider selection syntax, daemons, or configuration reload machinery.
 - **Consequences:** Operators must run `detent preflight` for each listed reviewer model; adding or changing a model entry requires a new passing record and real workflows require all listed models to be preflighted. The order is fixed for a started workflow because the normalized list is persisted in state. Duplicate entries are allowed and weight the cycle. A review route overridden to a different profile does not use or advance the reviewer list.
+
+## D34: Provider runs load no instruction files automatically
+
+- **Context:** Claude Code collects `CLAUDE.md` and `.claude/rules/` from its working directory and every directory above it, whatever `--setting-sources` or `HOME` say. Workspaces live under the target's `var/`, so the operator's private `~/.claude/CLAUDE.md` and rules were sent to the configured provider, including third-party models, and could point agents at files they may not read (issue #131).
+- **Decision:** Every provider launch, read-only or mutating and for both identities, passes `--safe-mode`, which turns off instruction files and other Claude Code customizations. The target's own instruction files are not loaded either; the task prompt tells the agent to read a root `AGENTS.md` or `CLAUDE.md` as project conventions that rank below the skill and the task, and not to follow references outside the workspace.
+- **Rationale:** One flag covers every file name and location Claude Code looks in. Excluding ancestor paths one by one (`claudeMdExcludes`) would keep the target's files loaded but would leak again whenever a new name or location is added. `--bare` cannot use the subscription login. An environment variable would be ignored without an error by a version that lacks it; an unknown flag stops the launch.
+- **Consequences:** Existing preflight records are stale, because the arguments are part of the key, and `detent preflight` must be rerun. Whether an agent reads the target's instructions now depends on the model. Nested instruction files are read only if the agent opens them. Organization-managed Claude Code policy still applies. `make verify-permissions` checks the captured requests of both installed CLIs without a model.

@@ -531,7 +531,7 @@ func TestArgsTemplateAndStreamParsing(t *testing.T) {
 		MaxTurns:         12,
 	}
 	primary := strings.Join(ArgsTemplate(cfg, ProfilePrimary, false), " ")
-	for _, want := range []string{"--model sonnet", "-p", "--output-format json", "--json-schema " + schemaPlaceholder, "--setting-sources project", "--strict-mcp-config", "--tools Read,Grep,Glob", "--permission-mode dontAsk", "--no-session-persistence", "--max-turns 12"} {
+	for _, want := range []string{"--model sonnet", "-p", "--output-format json", "--json-schema " + schemaPlaceholder, "--safe-mode --setting-sources project", "--strict-mcp-config", "--tools Read,Grep,Glob", "--permission-mode dontAsk", "--no-session-persistence", "--max-turns 12"} {
 		if !strings.Contains(primary, want) {
 			t.Fatalf("primary args missing %q: %s", want, primary)
 		}

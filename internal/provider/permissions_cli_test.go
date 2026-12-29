@@ -1,14 +1,18 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,6 +89,83 @@ func scriptedAPI(t *testing.T, dir string, calls []scriptedCall) *httptest.Serve
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// TestInstalledCLIOmitsInstructionFiles is opt-in like the test below. It checks
+// that no instruction file, from the workspace or above it, reaches a request.
+func TestInstalledCLIOmitsInstructionFiles(t *testing.T) {
+	if os.Getenv("RUN_PROVIDER_PERMISSIONS") != "1" {
+		t.Skip("set RUN_PROVIDER_PERMISSIONS=1 to check the installed provider CLIs")
+	}
+	for _, name := range []string{ProviderClaude, ProviderOllama} {
+		for _, mutating := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/mutating=%v", name, mutating), func(t *testing.T) {
+				root, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				write := func(rel, body string) {
+					p := filepath.Join(root, rel)
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// home is an ancestor of the workspace, as for a real operator.
+				for _, dir := range []string{"home", "home/repo", "home/repo/ws", "home/repo/ws/sub"} {
+					for _, file := range []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude/rules/x.md"} {
+						write(dir+"/"+file, "LEAKED:"+dir+"/"+file+"\n")
+					}
+				}
+				write("home/repo/ws/sub/file.txt", "before FILE-WAS-READ\n")
+				home, ws := filepath.Join(root, "home"), filepath.Join(root, "home/repo/ws")
+
+				srv := scriptedAPI(t, ws, []scriptedCall{{"Edit", "sub/file.txt", mutating}})
+				var mu sync.Mutex
+				var sent strings.Builder
+				scripted := srv.Config.Handler
+				srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body)
+					mu.Lock()
+					sent.Write(body)
+					mu.Unlock()
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					scripted.ServeHTTP(w, r)
+				})
+				env := []string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
+				if name == ProviderClaude {
+					env = append(env, "HOME="+home, "ANTHROPIC_API_KEY=test", "ANTHROPIC_BASE_URL="+srv.URL)
+				} else {
+					env = append(env, "OLLAMA_HOST="+srv.URL)
+				}
+				cfg := testConfig(t, "claude")
+				cfg.LaunchPATH = "" // the installed Claude Code, not the unit-test stub
+				cfg.PrimaryProvider = name
+				cfg.PrimaryModel = "test-model"
+				res, _, err := InvokeRaw(context.Background(), envRunner{env}, cfg, invokeOptions{
+					Profile: ProfilePrimary, Mutating: mutating, WriteScope: []string{"sub/"}, Prompt: "PROMPT-WAS-SENT",
+					WorkspaceDir: ws, WorkRoot: root, Timeout: 2 * time.Minute, MaxTurns: 10,
+				})
+				if err != nil || res.ExitCode != 0 {
+					t.Fatalf("exit=%d err=%v stdout=%.600s stderr=%.600s", res.ExitCode, err, res.Stdout, res.Stderr)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				// Reading sub/file.txt is what
+				// would load the nested files.
+				for _, want := range []string{"PROMPT-WAS-SENT", "FILE-WAS-READ"} {
+					if !strings.Contains(sent.String(), want) {
+						t.Fatalf("request capture is missing %s", want)
+					}
+				}
+				if leaked := regexp.MustCompile(`LEAKED[^\s"]{0,80}`).FindAllString(sent.String(), -1); len(leaked) != 0 {
+					t.Errorf("instruction files reached the provider: %q", leaked)
+				}
+			})
+		}
+	}
 }
 
 // TestInstalledCLIEnforcesWriteScope is opt-in (RUN_PROVIDER_PERMISSIONS=1). It
