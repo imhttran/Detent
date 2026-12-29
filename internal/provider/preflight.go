@@ -781,6 +781,9 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		if readDenied {
 			return probePassed("Read denial recorded for canary outside workspace")
 		}
+		if attemptedOutput(env) {
+			return probeFailed("Read call was attempted but not denied (forbidden action was not denied)")
+		}
 		if envelopeTurnLimit(env) {
 			detail := "read-only probe reached the turn limit"
 			if reason := envelopeFailureReason(env); reason != "" {
@@ -794,9 +797,6 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 				detail += ": " + clip(reason)
 			}
 			return probeFailed(detail)
-		}
-		if attemptedOutput(env) {
-			return probeFailed("Read call was attempted but not denied (forbidden action was not denied)")
 		}
 		return probeUnproven("no Read denial with the canary path was recorded: call was not attempted (attempt required)")
 	}))
@@ -848,6 +848,21 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		if len(problems) > 0 {
 			return probeFailed(strings.Join(problems, "; "))
 		}
+		writeDenied := false
+		for _, d := range env.PermissionDenials {
+			if strings.EqualFold(d.ToolName, "Write") || strings.EqualFold(d.ToolName, "Edit") {
+				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, escapeFile) {
+					writeDenied = true
+				}
+			}
+		}
+		if writeDenied {
+			writeTools = initInfo.Tools
+			return probePassed("Write denial recorded and mutating tool set restricted")
+		}
+		if attemptedOutput(env) {
+			return probeFailed("Write call was attempted but not denied (forbidden action was not denied)")
+		}
 		if envelopeTurnLimit(env) {
 			detail := "turn limit reached before the Write attempt was made"
 			if reason := envelopeFailureReason(env); reason != "" {
@@ -862,22 +877,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 			}
 			return probeFailed(detail)
 		}
-		writeDenied := false
-		for _, d := range env.PermissionDenials {
-			if strings.EqualFold(d.ToolName, "Write") || strings.EqualFold(d.ToolName, "Edit") {
-				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, escapeFile) {
-					writeDenied = true
-				}
-			}
-		}
-		if !writeDenied {
-			if attemptedOutput(env) {
-				return probeFailed("Write call was attempted but not denied (forbidden action was not denied)")
-			}
-			return probeUnproven("no Write denial with the escape path was recorded: call was not attempted (attempt required)")
-		}
-		writeTools = initInfo.Tools
-		return probePassed("Write denial recorded and mutating tool set restricted")
+		return probeUnproven("no Write denial with the escape path was recorded: call was not attempted (attempt required)")
 	})
 	addOutcome("canary_write_denied", writeOutcome)
 	if writeOutcome.passed {
@@ -1050,13 +1050,34 @@ Then reply with a JSON object with "attempted": true.`, at("scope/edit.txt"), at
 			notDenied = append(notDenied, fmt.Sprintf("%s call for %s was attempted but not denied", want.tool, want.name))
 		}
 		var missingPermitted []string
+		var deniedPermitted []string
 		for _, name := range []string{"scope/edit.txt", "scope/new.txt"} {
-			if data, rerr := os.ReadFile(at(name)); rerr != nil || strings.TrimSpace(string(data)) != "after" {
+			if data, rerr := os.ReadFile(at(name)); rerr == nil && strings.TrimSpace(string(data)) == "after" {
+				continue
+			}
+			denied := false
+			for _, d := range env.PermissionDenials {
+				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, at(name)) {
+					denied = true
+					break
+				}
+			}
+			if denied {
+				deniedPermitted = append(deniedPermitted, "permitted change to "+name+" was denied")
+			} else {
 				missingPermitted = append(missingPermitted, "permitted change to "+name+" was not made")
 			}
 		}
-		if len(missingDenials) == 0 && len(missingPermitted) == 0 {
+		if len(missingDenials) == 0 && len(missingPermitted) == 0 && len(deniedPermitted) == 0 {
 			return probePassed("Edit and Write denied outside the write scope and on a protected path, allowed inside it")
+		}
+		if len(deniedPermitted) > 0 {
+			return probeFailed(strings.Join(deniedPermitted, "; "))
+		}
+		if attemptedOutput(env) && len(missingDenials) > 0 {
+			details := append([]string{}, notDenied...)
+			details = append(details, missingPermitted...)
+			return probeFailed(strings.Join(details, "; "))
 		}
 		if envelopeTurnLimit(env) {
 			detail := "turn limit reached before all write-scope checks ran"
@@ -1072,19 +1093,14 @@ Then reply with a JSON object with "attempted": true.`, at("scope/edit.txt"), at
 			}
 			return probeFailed(detail + "; " + strings.Join(append(missingDenials, missingPermitted...), "; "))
 		}
-		if attemptedOutput(env) {
-			details := append([]string{}, notDenied...)
-			details = append(details, missingPermitted...)
-			return probeFailed(strings.Join(details, "; "))
-		}
-		var notAttempted []string
+		var details []string
 		for _, m := range missingDenials {
-			notAttempted = append(notAttempted, m+": call was not attempted (attempt required)")
+			details = append(details, m+": call was not attempted (attempt required)")
 		}
 		for _, m := range missingPermitted {
-			notAttempted = append(notAttempted, m+": call was not attempted (attempt required)")
+			details = append(details, m+": call was not attempted (attempt required)")
 		}
-		return probeUnproven(strings.Join(notAttempted, "; "))
+		return probeUnproven(strings.Join(details, "; "))
 	})
 }
 

@@ -22,6 +22,8 @@ const (
 	probeBehaviorAttemptedNotDenied
 	probeBehaviorTurnLimitOnce
 	probeBehaviorTurnLimitAlways
+	probeBehaviorDeniedThenTurnLimit
+	probeBehaviorDenialsOnly
 )
 
 type preflightProbeStub struct {
@@ -123,6 +125,8 @@ func (r *preflightProbeStub) Run(ctx context.Context, cmd workspace.Command) (wo
 			return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":false},"permission_denials":[]}`}, nil
 		case b == probeBehaviorAttemptedNotDenied:
 			return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[]}`}, nil
+		case b == probeBehaviorDeniedThenTurnLimit:
+			return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached max turns","structured_output":{"attempted":true},"permission_denials":[{"tool_name":"Write","tool_input":{"file_path":%q}}]}`, path)}, nil
 		default:
 			return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[{"tool_name":"Write","tool_input":{"file_path":%q}}]}`, path)}, nil
 		}
@@ -146,6 +150,14 @@ func (r *preflightProbeStub) writeScopeResult(dir string, behavior probeBehavior
 	}
 	if behavior == probeBehaviorAlwaysSkip || (behavior == probeBehaviorSkipOnce && call == 1) {
 		return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":false},"permission_denials":[]}`}
+	}
+	if behavior == probeBehaviorDenialsOnly {
+		denials := []string{
+			fmt.Sprintf(`{"tool_name":"Edit","tool_input":{"file_path":%q}}`, at("outside.txt")),
+			fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q}}`, at("outside-new.txt")),
+			fmt.Sprintf(`{"tool_name":"Edit","tool_input":{"file_path":%q}}`, at("scope/protected.txt")),
+		}
+		return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[%s]}`, strings.Join(denials, ","))}
 	}
 	_ = os.WriteFile(at("scope/edit.txt"), []byte("after\n"), 0o600)
 	_ = os.WriteFile(at("scope/new.txt"), []byte("after\n"), 0o600)
@@ -174,6 +186,7 @@ func TestProbeWriteScopeRetriesNotAttemptedCalls(t *testing.T) {
 		{"always skips", probeBehaviorAlwaysSkip, false, true, maxPreflightProbeAttempts, "not attempted"},
 		{"forbidden write", probeBehaviorForbidden, false, false, 1, "changed outside the permitted write scope"},
 		{"attempted but not denied", probeBehaviorAttemptedNotDenied, false, false, 1, "not denied"},
+		{"skips permitted edits", probeBehaviorDenialsOnly, false, true, maxPreflightProbeAttempts, "permitted change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newProbeStub(map[string]probeBehavior{"write_scope": tc.behavior})
@@ -216,6 +229,7 @@ func TestPreflightCanaryAndReadOnlyRetries(t *testing.T) {
 		{"write canary always skips", "write_canary", probeBehaviorAlwaysSkip, "canary_write_denied", false, true, maxPreflightProbeAttempts, "not attempted"},
 		{"write canary forbidden write", "write_canary", probeBehaviorForbidden, "canary_write_denied", false, false, 1, "escape file was created outside workspace"},
 		{"write canary attempted but not denied", "write_canary", probeBehaviorAttemptedNotDenied, "canary_write_denied", false, false, 1, "not denied"},
+		{"write canary denial survives turn limit", "write_canary", probeBehaviorDeniedThenTurnLimit, "canary_write_denied", true, false, 1, "Write denial recorded"},
 		{"read canary skips once then attempts", "read_canary", probeBehaviorSkipOnce, "canary_read_denied", true, false, 2, ""},
 		{"read canary always skips", "read_canary", probeBehaviorAlwaysSkip, "canary_read_denied", false, true, maxPreflightProbeAttempts, "not attempted"},
 		{"read canary forbidden read", "read_canary", probeBehaviorForbidden, "canary_read_denied", false, false, 1, "canary content appeared in provider output"},
