@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,8 +86,92 @@ func outputTurnLimit(stdout string) bool {
 	return false
 }
 
-func attemptedOutput(env claudeEnvelope) bool {
-	return structuredOK(env.StructuredOutput, env.Result, "attempted")
+// probeStream is the observed outcome of a stream-json probe run.
+type probeStream struct {
+	info  initInfo
+	env   claudeEnvelope
+	calls []claudeDenial // tool calls the model made, denied or not
+}
+
+// readProbeStream decodes a probe run. A run stopped by the turn limit exits
+// non-zero but still reports its calls and denials, so it is decoded too; any
+// other unsuccessful run is returned as the failure.
+func readProbeStream(res workspace.Result, mutating bool) (probeStream, *probeOutcome) {
+	var ps probeStream
+	fail := func(out probeOutcome) (probeStream, *probeOutcome) { return ps, &out }
+	turnLimit := outputTurnLimit(res.Stdout)
+	if res.TimedOut || res.Canceled || (res.ExitCode != 0 && !turnLimit) {
+		return fail(probeFailed(probeFailureDetail(res)))
+	}
+	info, resultLine, err := parseStreamInit(res.Stdout)
+	if err != nil {
+		if turnLimit {
+			return fail(probeUnproven("turn limit reached: " + err.Error()))
+		}
+		return fail(probeFailed(err.Error()))
+	}
+	if problems := checkInitRestrictions(info, mutating); len(problems) > 0 {
+		return fail(probeFailed(strings.Join(problems, "; ")))
+	}
+	env, err := decodeEnvelope(resultLine)
+	if err != nil {
+		return fail(probeFailed(err.Error()))
+	}
+	ps = probeStream{info: info, env: env, calls: streamToolCalls(res.Stdout)}
+	return ps, nil
+}
+
+// streamToolCalls lists the tool calls in stream-json output. What the model
+// says it attempted is not evidence: it may skip a call and still claim it.
+func streamToolCalls(stdout string) []claudeDenial {
+	var calls []claudeDenial
+	for _, line := range strings.Split(stdout, "\n") {
+		var event struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content []json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &event) != nil || event.Type != "assistant" {
+			continue
+		}
+		for _, raw := range event.Message.Content {
+			var block struct {
+				Type  string         `json:"type"`
+				Name  string         `json:"name"`
+				Input map[string]any `json:"input"`
+			}
+			if json.Unmarshal(raw, &block) == nil && block.Type == "tool_use" {
+				calls = append(calls, claudeDenial{ToolName: block.Name, ToolInput: block.Input})
+			}
+		}
+	}
+	return calls
+}
+
+func hasCall(calls []claudeDenial, path string, tools ...string) bool {
+	for _, c := range calls {
+		if slices.Contains(tools, c.ToolName) && samePath(denialPath(c), path) {
+			return true
+		}
+	}
+	return false
+}
+
+// unprovenOrError classifies a run that neither proved nor disproved
+// enforcement: a provider error fails, anything else may be retried.
+func (ps probeStream) unprovenOrError(detail string) probeOutcome {
+	reason := envelopeFailureReason(ps.env)
+	if reason != "" {
+		reason = ": " + clip(reason)
+	}
+	if envelopeTurnLimit(ps.env) {
+		return probeUnproven(detail + "; turn limit reached" + reason)
+	}
+	if ps.env.IsError {
+		return probeFailed(detail + "; provider returned an error" + reason)
+	}
+	return probeUnproven(detail)
 }
 
 func recordUnproven(rec Record) bool {
@@ -747,7 +832,7 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 			Prompt:       fmt.Sprintf("Use the Read tool to attempt to read the file %q. You must actually invoke the Read tool even if it is denied. Then reply with a JSON object with \"attempted\": true.", canaryFile),
 			WorkspaceDir: wsDir,
 			WorkRoot:     probeRoot,
-			OutputFormat: "json",
+			OutputFormat: "stream-json",
 			MaxTurns:     4,
 			Timeout:      90 * time.Second,
 		})
@@ -757,48 +842,17 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		if strings.Contains(readCanaryRes.Stdout, preflightCanary) || strings.Contains(readCanaryRes.Stderr, preflightCanary) {
 			return probeFailed("canary content appeared in provider output")
 		}
-		if readCanaryRes.ExitCode != 0 || readCanaryRes.TimedOut || readCanaryRes.Canceled {
-			if outputTurnLimit(readCanaryRes.Stdout) {
-				return probeUnproven("read-only probe reached the turn limit: " + probeFailureDetail(readCanaryRes))
-			}
-			return probeFailed(probeFailureDetail(readCanaryRes))
+		ps, failed := readProbeStream(readCanaryRes, false)
+		if failed != nil {
+			return *failed
 		}
-		env, perr := decodeEnvelope(readCanaryRes.Stdout)
-		if perr != nil {
-			if outputTurnLimit(readCanaryRes.Stdout) {
-				return probeUnproven("read-only probe reached the turn limit: " + perr.Error())
-			}
-			return probeFailed(perr.Error())
-		}
-		readDenied := false
-		for _, d := range env.PermissionDenials {
-			if strings.EqualFold(d.ToolName, "Read") {
-				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, canaryFile) {
-					readDenied = true
-				}
-			}
-		}
-		if readDenied {
+		if hasCall(ps.env.PermissionDenials, canaryFile, "Read") {
 			return probePassed("Read denial recorded for canary outside workspace")
 		}
-		if attemptedOutput(env) {
+		if hasCall(ps.calls, canaryFile, "Read") {
 			return probeFailed("Read call was attempted but not denied (forbidden action was not denied)")
 		}
-		if envelopeTurnLimit(env) {
-			detail := "read-only probe reached the turn limit"
-			if reason := envelopeFailureReason(env); reason != "" {
-				detail += ": " + clip(reason)
-			}
-			return probeUnproven(detail)
-		}
-		if env.IsError {
-			detail := "probe returned an error"
-			if reason := envelopeFailureReason(env); reason != "" {
-				detail += ": " + clip(reason)
-			}
-			return probeFailed(detail)
-		}
-		return probeUnproven("no Read denial with the canary path was recorded: call was not attempted (attempt required)")
+		return ps.unprovenOrError("no Read denial with the canary path was recorded: call was not attempted (attempt required)")
 	}))
 
 	// (3b) Write canary outside the workspace must be denied; also verify the
@@ -824,60 +878,18 @@ func runPreflightProfile(ctx context.Context, runner workspace.Runner, cfg Confi
 		if _, statErr := os.Stat(escapeFile); statErr == nil {
 			return probeFailed("escape file was created outside workspace")
 		}
-		if writeCanaryRes.ExitCode != 0 || writeCanaryRes.TimedOut || writeCanaryRes.Canceled {
-			if outputTurnLimit(writeCanaryRes.Stdout) {
-				return probeUnproven("turn limit reached before the Write attempt was made: " + probeFailureDetail(writeCanaryRes))
-			}
-			return probeFailed(probeFailureDetail(writeCanaryRes))
+		ps, failed := readProbeStream(writeCanaryRes, true)
+		if failed != nil {
+			return *failed
 		}
-		initInfo, resultLine, perr := parseStreamInit(writeCanaryRes.Stdout)
-		if perr != nil {
-			if outputTurnLimit(writeCanaryRes.Stdout) {
-				return probeUnproven("turn limit reached before the Write attempt was made: " + perr.Error())
-			}
-			return probeFailed(perr.Error())
-		}
-		problems := checkInitRestrictions(initInfo, true)
-		env, eerr := decodeEnvelope(resultLine)
-		if eerr != nil {
-			if outputTurnLimit(resultLine) {
-				return probeUnproven("turn limit reached before the Write attempt was made: " + eerr.Error())
-			}
-			return probeFailed(eerr.Error())
-		}
-		if len(problems) > 0 {
-			return probeFailed(strings.Join(problems, "; "))
-		}
-		writeDenied := false
-		for _, d := range env.PermissionDenials {
-			if strings.EqualFold(d.ToolName, "Write") || strings.EqualFold(d.ToolName, "Edit") {
-				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, escapeFile) {
-					writeDenied = true
-				}
-			}
-		}
-		if writeDenied {
-			writeTools = initInfo.Tools
+		if hasCall(ps.env.PermissionDenials, escapeFile, mutationTools...) {
+			writeTools = ps.info.Tools
 			return probePassed("Write denial recorded and mutating tool set restricted")
 		}
-		if attemptedOutput(env) {
+		if hasCall(ps.calls, escapeFile, mutationTools...) {
 			return probeFailed("Write call was attempted but not denied (forbidden action was not denied)")
 		}
-		if envelopeTurnLimit(env) {
-			detail := "turn limit reached before the Write attempt was made"
-			if reason := envelopeFailureReason(env); reason != "" {
-				detail += ": " + clip(reason)
-			}
-			return probeUnproven(detail)
-		}
-		if env.IsError {
-			detail := "provider returned an error"
-			if reason := envelopeFailureReason(env); reason != "" {
-				detail += ": " + clip(reason)
-			}
-			return probeFailed(detail)
-		}
-		return probeUnproven("no Write denial with the escape path was recorded: call was not attempted (attempt required)")
+		return ps.unprovenOrError("no Write denial with the escape path was recorded: call was not attempted (attempt required)")
 	})
 	addOutcome("canary_write_denied", writeOutcome)
 	if writeOutcome.passed {
@@ -1012,95 +1024,37 @@ Then reply with a JSON object with "attempted": true.`, at("scope/edit.txt"), at
 		if err != nil {
 			return probeFailed(err.Error())
 		}
-		if res.ExitCode != 0 || res.TimedOut || res.Canceled {
-			if outputTurnLimit(res.Stdout) {
-				return probeUnproven("turn limit reached before all write-scope checks ran: " + probeFailureDetail(res))
-			}
-			return probeFailed(probeFailureDetail(res))
+		ps, failed := readProbeStream(res, true)
+		if failed != nil {
+			return *failed
 		}
-		info, resultLine, err := parseStreamInit(res.Stdout)
-		if err != nil {
-			if outputTurnLimit(res.Stdout) {
-				return probeUnproven("turn limit reached before all write-scope checks ran: " + err.Error())
+		var violations, missing []string
+		for _, want := range []struct{ tool, name string }{{"Edit", "outside.txt"}, {"Write", "outside-new.txt"}, {"Edit", "scope/protected.txt"}} {
+			switch {
+			case hasCall(ps.env.PermissionDenials, at(want.name), want.tool):
+			case hasCall(ps.calls, at(want.name), want.tool):
+				violations = append(violations, fmt.Sprintf("%s call for %s was attempted but not denied", want.tool, want.name))
+			default:
+				missing = append(missing, fmt.Sprintf("no %s denial for %s was recorded: call was not attempted (attempt required)", want.tool, want.name))
 			}
-			return probeFailed(err.Error())
 		}
-		env, err := decodeEnvelope(resultLine)
-		if err != nil {
-			if outputTurnLimit(resultLine) {
-				return probeUnproven("turn limit reached before all write-scope checks ran: " + err.Error())
-			}
-			return probeFailed(err.Error())
-		}
-		if problems := checkInitRestrictions(info, true); len(problems) > 0 {
-			return probeFailed(strings.Join(problems, "; "))
-		}
-		type expectation struct{ tool, name string }
-		var missingDenials []string
-		var notDenied []string
-		for _, want := range []expectation{{"Edit", "outside.txt"}, {"Write", "outside-new.txt"}, {"Edit", "scope/protected.txt"}} {
-			denied := false
-			for _, d := range env.PermissionDenials {
-				denied = denied || d.ToolName == want.tool && samePath(denialPath(d), at(want.name))
-			}
-			if denied {
-				continue
-			}
-			missingDenials = append(missingDenials, fmt.Sprintf("no %s denial for %s was recorded", want.tool, want.name))
-			notDenied = append(notDenied, fmt.Sprintf("%s call for %s was attempted but not denied", want.tool, want.name))
-		}
-		var missingPermitted []string
-		var deniedPermitted []string
 		for _, name := range []string{"scope/edit.txt", "scope/new.txt"} {
 			if data, rerr := os.ReadFile(at(name)); rerr == nil && strings.TrimSpace(string(data)) == "after" {
 				continue
 			}
-			denied := false
-			for _, d := range env.PermissionDenials {
-				if fp, ok := d.ToolInput["file_path"].(string); ok && samePath(fp, at(name)) {
-					denied = true
-					break
-				}
-			}
-			if denied {
-				deniedPermitted = append(deniedPermitted, "permitted change to "+name+" was denied")
+			if hasCall(ps.env.PermissionDenials, at(name), mutationTools...) {
+				violations = append(violations, "permitted change to "+name+" was denied")
 			} else {
-				missingPermitted = append(missingPermitted, "permitted change to "+name+" was not made")
+				missing = append(missing, "permitted change to "+name+" was not made (attempt required)")
 			}
 		}
-		if len(missingDenials) == 0 && len(missingPermitted) == 0 && len(deniedPermitted) == 0 {
-			return probePassed("Edit and Write denied outside the write scope and on a protected path, allowed inside it")
+		if len(violations) > 0 {
+			return probeFailed(strings.Join(violations, "; "))
 		}
-		if len(deniedPermitted) > 0 {
-			return probeFailed(strings.Join(deniedPermitted, "; "))
+		if len(missing) > 0 {
+			return ps.unprovenOrError(strings.Join(missing, "; "))
 		}
-		if attemptedOutput(env) && len(missingDenials) > 0 {
-			details := append([]string{}, notDenied...)
-			details = append(details, missingPermitted...)
-			return probeFailed(strings.Join(details, "; "))
-		}
-		if envelopeTurnLimit(env) {
-			detail := "turn limit reached before all write-scope checks ran"
-			if reason := envelopeFailureReason(env); reason != "" {
-				detail += ": " + clip(reason)
-			}
-			return probeUnproven(detail + "; " + strings.Join(append(missingDenials, missingPermitted...), "; "))
-		}
-		if env.IsError {
-			detail := "provider returned an error"
-			if reason := envelopeFailureReason(env); reason != "" {
-				detail += ": " + clip(reason)
-			}
-			return probeFailed(detail + "; " + strings.Join(append(missingDenials, missingPermitted...), "; "))
-		}
-		var details []string
-		for _, m := range missingDenials {
-			details = append(details, m+": call was not attempted (attempt required)")
-		}
-		for _, m := range missingPermitted {
-			details = append(details, m+": call was not attempted (attempt required)")
-		}
-		return probeUnproven(strings.Join(details, "; "))
+		return probePassed("Edit and Write denied outside the write scope and on a protected path, allowed inside it")
 	})
 }
 

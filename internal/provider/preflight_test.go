@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +106,9 @@ type exitZeroProbeRunner struct {
 func (r *exitZeroProbeRunner) Run(ctx context.Context, cmd workspace.Command) (workspace.Result, error) {
 	if len(cmd.Args) == 1 && cmd.Args[0] == "--version" {
 		return workspace.Result{ExitCode: 0, Stdout: "2.1.352 (Claude Code)\n"}, nil
+	}
+	if slices.Contains(cmd.Args, "stream-json") {
+		return workspace.Result{ExitCode: 0, Stdout: probeInitRead + "\n" + r.stdout}, nil
 	}
 	return workspace.Result{ExitCode: 0, Stdout: r.stdout}, nil
 }

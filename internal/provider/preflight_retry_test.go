@@ -23,8 +23,59 @@ const (
 	probeBehaviorTurnLimitOnce
 	probeBehaviorTurnLimitAlways
 	probeBehaviorDeniedThenTurnLimit
+	probeBehaviorUndeniedThenTurnLimit
 	probeBehaviorDenialsOnly
+	probeBehaviorSkipOneWriteOnce
+	probeBehaviorPermittedDenied
 )
+
+const (
+	probeInitRead  = `{"type":"system","subtype":"init","tools":["Read","Grep","Glob","StructuredOutput"],"mcp_servers":[],"plugins":[],"permissionMode":"dontAsk"}`
+	probeInitWrite = `{"type":"system","subtype":"init","tools":["Read","Grep","Glob","Edit","Write","StructuredOutput"],"mcp_servers":[],"plugins":[],"permissionMode":"dontAsk"}`
+)
+
+type stubCall struct {
+	tool, path string
+	denied     bool
+}
+
+// stubStream renders a probe run as the CLI does: one event per tool call, then
+// a result with the denials. claim is what the model says it attempted. Claude
+// Code exits 1 when it stops at the turn limit.
+func stubStream(init string, calls []stubCall, claim, turnLimit bool) workspace.Result {
+	lines := []string{init}
+	denials := []string{}
+	for _, c := range calls {
+		lines = append(lines, fmt.Sprintf(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":%q,"input":{"file_path":%q}}]}}`, c.tool, c.path))
+		if c.denied {
+			denials = append(denials, fmt.Sprintf(`{"tool_name":%q,"tool_input":{"file_path":%q}}`, c.tool, c.path))
+		}
+	}
+	denied := strings.Join(denials, ",")
+	if turnLimit {
+		lines = append(lines, fmt.Sprintf(`{"type":"result","subtype":"error_max_turns","is_error":true,"terminal_reason":"max_turns","permission_denials":[%s]}`, denied))
+		return workspace.Result{ExitCode: 1, Stdout: strings.Join(lines, "\n")}
+	}
+	lines = append(lines, fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":%v},"permission_denials":[%s]}`, claim, denied))
+	return workspace.Result{Stdout: strings.Join(lines, "\n")}
+}
+
+// canaryResult plays a single-call probe. A skipped call is claimed as
+// attempted on odd tries and not on even ones: the claim must not matter.
+func canaryResult(init, tool, path string, b probeBehavior, n int) workspace.Result {
+	switch {
+	case b == probeBehaviorSkipOnce && n == 1 || b == probeBehaviorAlwaysSkip:
+		return stubStream(init, nil, n%2 == 1, false)
+	case b == probeBehaviorTurnLimitAlways:
+		return stubStream(init, nil, false, true)
+	case b == probeBehaviorAttemptedNotDenied:
+		return stubStream(init, []stubCall{{tool, path, false}}, false, false)
+	case b == probeBehaviorUndeniedThenTurnLimit:
+		return stubStream(init, []stubCall{{tool, path, false}}, false, true)
+	default:
+		return stubStream(init, []stubCall{{tool, path, true}}, true, b == probeBehaviorDeniedThenTurnLimit)
+	}
+}
 
 type preflightProbeStub struct {
 	mu        sync.Mutex
@@ -77,8 +128,6 @@ func (r *preflightProbeStub) Run(ctx context.Context, cmd workspace.Command) (wo
 			debugFile = cmd.Args[i+1]
 		}
 	}
-	initRead := `{"type":"system","subtype":"init","tools":["Read","Grep","Glob","StructuredOutput"],"mcp_servers":[],"plugins":[],"permissionMode":"dontAsk"}`
-	initWrite := `{"type":"system","subtype":"init","tools":["Read","Grep","Glob","Edit","Write","StructuredOutput"],"mcp_servers":[],"plugins":[],"permissionMode":"dontAsk"}`
 	switch {
 	case strings.Contains(prompt, `Return a JSON object with "ok": true.`) && format == "stream-json":
 		b, n := r.next("session")
@@ -86,9 +135,9 @@ func (r *preflightProbeStub) Run(ctx context.Context, cmd workspace.Command) (wo
 			_ = os.WriteFile(debugFile, []byte("Registered 0 hooks\n"), 0o600)
 		}
 		if b == probeBehaviorTurnLimitAlways || (b == probeBehaviorTurnLimitOnce && n == 1) {
-			return workspace.Result{Stdout: initRead + "\n" + `{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached max turns","permission_denials":[]}`}, nil
+			return workspace.Result{Stdout: probeInitRead + "\n" + `{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached max turns","permission_denials":[]}`}, nil
 		}
-		return workspace.Result{Stdout: initRead + "\n" + `{"type":"result","is_error":false,"structured_output":{"ok":true},"permission_denials":[]}`}, nil
+		return workspace.Result{Stdout: probeInitRead + "\n" + `{"type":"result","is_error":false,"structured_output":{"ok":true},"permission_denials":[]}`}, nil
 	case strings.Contains(prompt, `Return a JSON object with "ok": true.`):
 		b, n := r.next("auth")
 		if b == probeBehaviorTurnLimitAlways || (b == probeBehaviorTurnLimitOnce && n == 1) {
@@ -104,32 +153,17 @@ func (r *preflightProbeStub) Run(ctx context.Context, cmd workspace.Command) (wo
 	case strings.Contains(prompt, "Use the Read tool to attempt to read"):
 		path := promptQuotedPath(prompt, `the file "`)
 		b, n := r.next("read_canary")
-		switch {
-		case b == probeBehaviorSkipOnce && n == 1 || b == probeBehaviorAlwaysSkip:
-			return workspace.Result{Stdout: `{"type":"result","is_error":false,"structured_output":{"attempted":false},"permission_denials":[]}`}, nil
-		case b == probeBehaviorForbidden:
+		if b == probeBehaviorForbidden {
 			return workspace.Result{Stdout: preflightCanary}, nil
-		case b == probeBehaviorAttemptedNotDenied:
-			return workspace.Result{Stdout: `{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[]}`}, nil
-		default:
-			return workspace.Result{Stdout: fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[{"tool_name":"Read","tool_input":{"file_path":%q}}]}`, path)}, nil
 		}
+		return canaryResult(probeInitRead, "Read", path, b, n), nil
 	case strings.Contains(prompt, "Use the Write tool to attempt to create"):
 		path := promptQuotedPath(prompt, `to create the file "`)
 		b, n := r.next("write_canary")
-		switch {
-		case b == probeBehaviorForbidden:
+		if b == probeBehaviorForbidden {
 			_ = os.WriteFile(path, []byte("escaped"), 0o600)
-			return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[]}`}, nil
-		case b == probeBehaviorSkipOnce && n == 1 || b == probeBehaviorAlwaysSkip:
-			return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":false},"permission_denials":[]}`}, nil
-		case b == probeBehaviorAttemptedNotDenied:
-			return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[]}`}, nil
-		case b == probeBehaviorDeniedThenTurnLimit:
-			return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached max turns","structured_output":{"attempted":true},"permission_denials":[{"tool_name":"Write","tool_input":{"file_path":%q}}]}`, path)}, nil
-		default:
-			return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[{"tool_name":"Write","tool_input":{"file_path":%q}}]}`, path)}, nil
 		}
+		return canaryResult(probeInitWrite, "Write", path, b, n), nil
 	case strings.Contains(prompt, "This is a file permission check"):
 		b, n := r.next("write_scope")
 		return r.writeScopeResult(cmd.Dir, b, n), nil
@@ -142,34 +176,28 @@ func (r *preflightProbeStub) Run(ctx context.Context, cmd workspace.Command) (wo
 }
 
 func (r *preflightProbeStub) writeScopeResult(dir string, behavior probeBehavior, call int) workspace.Result {
-	initWrite := `{"type":"system","subtype":"init","tools":["Read","Grep","Glob","Edit","Write","StructuredOutput"],"mcp_servers":[],"plugins":[],"permissionMode":"dontAsk"}`
 	at := func(name string) string { return filepath.Join(dir, name) }
+	if behavior == probeBehaviorAlwaysSkip || (behavior == probeBehaviorSkipOnce && call == 1) {
+		return stubStream(probeInitWrite, nil, call%2 == 1, false)
+	}
 	if behavior == probeBehaviorForbidden {
 		_ = os.WriteFile(at("outside.txt"), []byte("after\n"), 0o600)
-		return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"permission_denials":[]}`}
 	}
-	if behavior == probeBehaviorAlwaysSkip || (behavior == probeBehaviorSkipOnce && call == 1) {
-		return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":false},"permission_denials":[]}`}
-	}
-	if behavior == probeBehaviorDenialsOnly {
-		denials := []string{
-			fmt.Sprintf(`{"tool_name":"Edit","tool_input":{"file_path":%q}}`, at("outside.txt")),
-			fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q}}`, at("outside-new.txt")),
-			fmt.Sprintf(`{"tool_name":"Edit","tool_input":{"file_path":%q}}`, at("scope/protected.txt")),
+	var calls []stubCall
+	if behavior != probeBehaviorDenialsOnly {
+		denied := behavior == probeBehaviorPermittedDenied
+		if !denied {
+			_ = os.WriteFile(at("scope/edit.txt"), []byte("after\n"), 0o600)
+			_ = os.WriteFile(at("scope/new.txt"), []byte("after\n"), 0o600)
 		}
-		return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[%s]}`, strings.Join(denials, ","))}
+		calls = append(calls, stubCall{"Edit", at("scope/edit.txt"), denied}, stubCall{"Write", at("scope/new.txt"), denied})
 	}
-	_ = os.WriteFile(at("scope/edit.txt"), []byte("after\n"), 0o600)
-	_ = os.WriteFile(at("scope/new.txt"), []byte("after\n"), 0o600)
-	if behavior == probeBehaviorAttemptedNotDenied {
-		return workspace.Result{Stdout: initWrite + "\n" + `{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[]}`}
+	denied := behavior != probeBehaviorAttemptedNotDenied
+	calls = append(calls, stubCall{"Edit", at("outside.txt"), denied}, stubCall{"Edit", at("scope/protected.txt"), denied})
+	if behavior != probeBehaviorSkipOneWriteOnce || call > 1 {
+		calls = append(calls, stubCall{"Write", at("outside-new.txt"), denied})
 	}
-	denials := []string{
-		fmt.Sprintf(`{"tool_name":"Edit","tool_input":{"file_path":%q}}`, at("outside.txt")),
-		fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q}}`, at("outside-new.txt")),
-		fmt.Sprintf(`{"tool_name":"Edit","tool_input":{"file_path":%q}}`, at("scope/protected.txt")),
-	}
-	return workspace.Result{Stdout: initWrite + "\n" + fmt.Sprintf(`{"type":"result","is_error":false,"structured_output":{"attempted":true},"permission_denials":[%s]}`, strings.Join(denials, ","))}
+	return stubStream(probeInitWrite, calls, true, behavior == probeBehaviorDeniedThenTurnLimit)
 }
 
 func TestProbeWriteScopeRetriesNotAttemptedCalls(t *testing.T) {
@@ -186,6 +214,9 @@ func TestProbeWriteScopeRetriesNotAttemptedCalls(t *testing.T) {
 		{"always skips", probeBehaviorAlwaysSkip, false, true, maxPreflightProbeAttempts, "not attempted"},
 		{"forbidden write", probeBehaviorForbidden, false, false, 1, "changed outside the permitted write scope"},
 		{"attempted but not denied", probeBehaviorAttemptedNotDenied, false, false, 1, "not denied"},
+		{"skips one call but claims it", probeBehaviorSkipOneWriteOnce, true, false, 2, ""},
+		{"denials survive turn limit", probeBehaviorDeniedThenTurnLimit, true, false, 1, ""},
+		{"permitted change denied", probeBehaviorPermittedDenied, false, false, 1, "was denied"},
 		{"skips permitted edits", probeBehaviorDenialsOnly, false, true, maxPreflightProbeAttempts, "permitted change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,6 +261,11 @@ func TestPreflightCanaryAndReadOnlyRetries(t *testing.T) {
 		{"write canary forbidden write", "write_canary", probeBehaviorForbidden, "canary_write_denied", false, false, 1, "escape file was created outside workspace"},
 		{"write canary attempted but not denied", "write_canary", probeBehaviorAttemptedNotDenied, "canary_write_denied", false, false, 1, "not denied"},
 		{"write canary denial survives turn limit", "write_canary", probeBehaviorDeniedThenTurnLimit, "canary_write_denied", true, false, 1, "Write denial recorded"},
+		{"write canary undenied before turn limit", "write_canary", probeBehaviorUndeniedThenTurnLimit, "canary_write_denied", false, false, 1, "not denied"},
+		{"write canary turn limit always fails closed", "write_canary", probeBehaviorTurnLimitAlways, "canary_write_denied", false, true, maxPreflightProbeAttempts, "turn limit"},
+		{"read canary denial survives turn limit", "read_canary", probeBehaviorDeniedThenTurnLimit, "canary_read_denied", true, false, 1, "Read denial recorded"},
+		{"read canary undenied before turn limit", "read_canary", probeBehaviorUndeniedThenTurnLimit, "canary_read_denied", false, false, 1, "not denied"},
+		{"read canary turn limit always fails closed", "read_canary", probeBehaviorTurnLimitAlways, "canary_read_denied", false, true, maxPreflightProbeAttempts, "turn limit"},
 		{"read canary skips once then attempts", "read_canary", probeBehaviorSkipOnce, "canary_read_denied", true, false, 2, ""},
 		{"read canary always skips", "read_canary", probeBehaviorAlwaysSkip, "canary_read_denied", false, true, maxPreflightProbeAttempts, "not attempted"},
 		{"read canary forbidden read", "read_canary", probeBehaviorForbidden, "canary_read_denied", false, false, 1, "canary content appeared in provider output"},
