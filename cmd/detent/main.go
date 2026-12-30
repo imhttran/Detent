@@ -473,6 +473,9 @@ func cmdPreflight(args []string) int {
 			mark := "ok"
 			if !c.Passed {
 				mark = "FAIL"
+				if c.Unproven {
+					mark = "FAIL(unproven)"
+				}
 			}
 			fmt.Printf("  [%s] %s: %s\n", mark, c.Name, c.Detail)
 		}
